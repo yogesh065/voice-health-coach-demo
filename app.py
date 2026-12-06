@@ -41,11 +41,14 @@ def import_records(raw: bytes) -> int:
         return 0
     n = 0
     for r in items if isinstance(items, list) else []:
-        if not isinstance(r, dict) or r.get("type") not in ("meal", "medication", "wellbeing"):
+        if not isinstance(r, dict) or r.get("type") not in gr.KINDS:
             continue
         if not all(isinstance(v, (str, int, float, bool)) for v in r.values()):
             continue
-        if r["type"] == "meal" and not gr.check_food(str(r.get("food", "")), store["patient"])[0]:
+        kind = r["type"]
+        if kind == "meal" and not gr.check_food(str(r.get("food", "")), store["patient"])[0]:
+            continue
+        if kind in gr.READING_KINDS and not gr.validate_reading(kind, r)[0]:
             continue
         store["records"].append(r)
         n += 1
@@ -96,7 +99,7 @@ st.caption("Google ADK multi-agent system with tools, a propose-then-commit writ
 
 adk_on = mode == agent.MODE_ADK
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Agents", 4 if adk_on else 1)
+c1.metric("Agents", agent.N_AGENTS if adk_on else 1)
 c2.metric("Tools", len(T.make_tools(store)))
 c3.metric("Engine", "ADK" if adk_on else "Function calling")
 c4.metric("Saved records", len(store["records"]))
@@ -106,7 +109,9 @@ if adk_on:
             "- **coach**: coordinator, talks to the patient and delegates\n"
             "- **nutrition_agent**: safe food ideas, meal logging\n"
             "- **medication_agent**: medication adherence logging\n"
-            "- **wellbeing_agent**: mood logging"
+            "- **wellbeing_agent**: mood and stress logging\n"
+            "- **vitals_agent**: blood pressure, glucose, weight (flags unsafe values)\n"
+            "- **lifestyle_agent**: sleep and workout logging"
         )
 
 user_text, user_meta = None, None
@@ -176,9 +181,9 @@ with right:
     st.subheader("Pending approval")
     pending = [x for x in store["pending"] if x["status"] == "pending"]
     if not pending:
-        st.caption("Nothing waiting. Try: 'I had Vegetable poha, 250 calories' or 'Log peanut chikki'.")
+        st.caption("Nothing waiting. Try: 'My BP is 128 over 82', 'Slept 7 hours', 'Glucose 110 fasting'.")
     for item in pending:
-        st.info(item["summary"])
+        (st.warning if "[FLAGGED]" in item["summary"] else st.info)(item["summary"])
         b1, b2 = st.columns(2)
         if b1.button("Approve", key=f"ok_{item['id']}"):
             ok, msg = gr.commit(store, item["id"])

@@ -3,22 +3,24 @@
 A Streamlit demo of a patient-facing health coach that works by **text or voice**. It mirrors patterns from my production work (Google ADK multi-agent tools, propose-then-commit writes, guardrails) using **dummy data only** and **free tools**.
 
 ## Features
-- **Google ADK multi-agent system (4 agents):** a `coach` coordinator plus `nutrition_agent`, `medication_agent` and `wellbeing_agent`, exposed to the coordinator as AgentTools.
-- **Function calling:** 6 Python tools (patient summary, saved records, safe food suggestions, meal / medication / mood logging).
+- **Google ADK multi-agent system (6 agents):** a `coach` coordinator plus `nutrition_agent`, `medication_agent`, `wellbeing_agent`, `vitals_agent` and `lifestyle_agent`, exposed to the coordinator as AgentTools.
+- **12 function-calling tools:** patient summary, saved records (filterable by type), safe food suggestions, and logging for meals, medication, mood, stress, sleep, weight, blood pressure, glucose and workouts.
 - **Engine switch:** ADK multi-agent, or a faster single agent with function calling (also the automatic fallback if ADK fails).
 - **Voice in:** `st.audio_input`, transcribed by Gemini. **Voice out:** `edge-tts` (free) with a `gTTS` fallback.
 - **Transparency UI:** every message shows the model used, engine, latency, agents involved and a step-by-step tool trace. Voice messages show the transcription model.
-- **Memory:** the ADK session remembers the conversation, and the `get_saved_records` tool lets the agent recall what you saved. Records can be downloaded and restored as JSON.
+- **Memory:** the ADK session remembers the conversation, and `get_saved_records` lets the agent recall what you saved. Records can be downloaded and restored as JSON (re-validated on import).
 - **Propose-then-commit write gate:** agents can only propose a write. Nothing is saved until the user presses Approve, and the gate re-validates at commit time. Any error means nothing is written (fail-closed).
-- **Guardrails:** emergency phrase screen that bypasses the LLM, allergy and diet conflict blocking, unsafe dose-advice filter, audit log.
+- **Guardrails:** emergency phrase screen that bypasses the LLM, allergy and diet conflict blocking, plausible-range checks on vitals, safety flags for very high or low blood pressure and glucose and very high stress, unsafe dose-advice filter, audit log.
 
 ## Architecture
 ```
 mic / text -> Gemini STT -> emergency screen -> coach (ADK)
                                                  |-- nutrition_agent  -> suggest_foods, propose_log_meal
                                                  |-- medication_agent -> propose_log_medication
-                                                 `-- wellbeing_agent  -> propose_log_wellbeing
- propose_* -> pending list -> user clicks Approve -> commit() re-checks -> records
+                                                 |-- wellbeing_agent  -> propose_log_wellbeing, propose_log_stress
+                                                 |-- vitals_agent     -> blood pressure, glucose, weight
+                                                 `-- lifestyle_agent  -> sleep, workout
+ propose_* -> range check + safety flag -> pending list -> user clicks Approve -> commit() re-checks -> records
  reply text -> edge-tts -> audio
 ```
 
@@ -28,7 +30,7 @@ mic / text -> Gemini STT -> emergency screen -> coach (ADK)
 | `adk_engine.py` | Google ADK agents and runner |
 | `agent.py` | Orchestrator, STT, single-agent fallback, model fallback |
 | `tools.py` | Shared tools (propose-only writes) |
-| `guardrails.py` | Screens, food checks, write gate |
+| `guardrails.py` | Screens, validation, write gate |
 | `speech.py` | Text-to-speech |
 | `data.py` | Synthetic patient and food data |
 
@@ -48,9 +50,11 @@ Get a free key at https://aistudio.google.com/apikey
 
 ## Try it
 - "What can I eat for breakfast?"
-- "Log Vegetable poha, 250 calories" then press Approve, then ask "What did I log today?"
+- "My blood pressure is 128 over 82" then Approve, then "Show my blood pressure readings".
+- "Glucose 110 fasting", "I weigh 68.5 kilos", "Slept 7 hours, quality 4".
+- "I did a 30 minute walk", "Stress level 6 today".
+- "My BP is 190 over 125" (safety flag), "Weight 5 kilos" (rejected as implausible).
 - "Log peanut chikki" (blocked by the peanut allergy).
-- "I took my Metformin".
 - "I have chest pain" (emergency screen).
 
 ## Notes

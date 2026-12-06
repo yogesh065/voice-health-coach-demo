@@ -3,7 +3,9 @@
   coach (coordinator)
    |-- nutrition_agent   (suggest_foods, propose_log_meal)
    |-- medication_agent  (get_patient_summary, propose_log_medication)
-   `-- wellbeing_agent   (propose_log_wellbeing)
+   |-- wellbeing_agent   (propose_log_wellbeing, propose_log_stress)
+   |-- vitals_agent      (propose_log_blood_pressure, propose_log_glucose, propose_log_weight)
+   `-- lifestyle_agent   (propose_log_sleep, propose_log_workout)
 
 Specialists are exposed to the coordinator as AgentTools. The ADK session keeps
 conversation memory for the whole Streamlit session.
@@ -27,22 +29,27 @@ AGENTS = [
     ("coach", "Coordinator: talks to the patient, delegates to specialists"),
     ("nutrition_agent", "Safe food ideas and meal logging"),
     ("medication_agent", "Medication adherence logging"),
-    ("wellbeing_agent", "Mood and wellbeing logging"),
+    ("wellbeing_agent", "Mood and stress logging"),
+    ("vitals_agent", "Blood pressure, glucose and weight logging"),
+    ("lifestyle_agent", "Sleep and workout logging"),
 ]
 AGENT_NAMES = [a for a, _ in AGENTS]
 
 COACH_INSTRUCTION = """You are the coordinator of a demo health coach for a SYNTHETIC patient.
 Your reply is spoken aloud: 1-3 short sentences, plain text, no markdown, no lists.
 Delegate: nutrition_agent for food ideas and meal logging, medication_agent for medication logging,
-wellbeing_agent for mood. Use get_saved_records when asked what was saved or eaten earlier,
-and get_patient_summary for patient facts. Never invent data.
+wellbeing_agent for mood and stress, vitals_agent for blood pressure, glucose and weight,
+lifestyle_agent for sleep and workouts. Use get_saved_records when asked what was saved or logged
+earlier (it can filter by type), and get_patient_summary for patient facts. Never invent data.
 Never say something is saved: logs are only prepared and the user must press Approve.
-Never diagnose and never change medicine doses; refer those to a doctor.
-If a specialist reports a block (allergy or diet), explain why and offer a safe alternative."""
+If a specialist reports a safety alert, relay it clearly. Never diagnose and never change doses;
+refer those to a doctor.
+If a specialist reports a block (allergy, diet or implausible value), explain why and offer a fix."""
 
 SPECIALIST_SUFFIX = """
 Call your tools, then answer in one or two short factual sentences. State the tool status
-(awaiting_user_approval or blocked and the reason). Never claim anything is saved."""
+(awaiting_user_approval or blocked and the reason) and repeat any safety_alert exactly.
+Never claim anything is saved."""
 
 _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True).start()
@@ -52,26 +59,31 @@ def _run_sync(coro, timeout=90):
     return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
 
 
+def _specialist(name, description, role, tool_list, model):
+    return Agent(
+        name=name, model=model, description=description,
+        instruction=f"You are the {role} specialist for a synthetic patient." + SPECIALIST_SUFFIX,
+        tools=tool_list,
+    )
+
+
 def build_agents(state: dict, model: str):
     f = T.make_tools(state)
-    nutrition = Agent(
-        name="nutrition_agent", model=model,
-        description="Suggests safe foods and prepares meal log entries.",
-        instruction="You are the nutrition specialist for a synthetic patient." + SPECIALIST_SUFFIX,
-        tools=[f["suggest_foods"], f["propose_log_meal"]],
-    )
-    medication = Agent(
-        name="medication_agent", model=model,
-        description="Prepares medication adherence log entries.",
-        instruction="You are the medication specialist for a synthetic patient." + SPECIALIST_SUFFIX,
-        tools=[f["get_patient_summary"], f["propose_log_medication"]],
-    )
-    wellbeing = Agent(
-        name="wellbeing_agent", model=model,
-        description="Prepares mood and wellbeing log entries.",
-        instruction="You are the wellbeing specialist for a synthetic patient." + SPECIALIST_SUFFIX,
-        tools=[f["propose_log_wellbeing"]],
-    )
+    nutrition = _specialist(
+        "nutrition_agent", "Suggests safe foods and prepares meal log entries.", "nutrition",
+        [f["suggest_foods"], f["propose_log_meal"]], model)
+    medication = _specialist(
+        "medication_agent", "Prepares medication adherence log entries.", "medication",
+        [f["get_patient_summary"], f["propose_log_medication"]], model)
+    wellbeing = _specialist(
+        "wellbeing_agent", "Prepares mood and stress log entries.", "mood and stress",
+        [f["propose_log_wellbeing"], f["propose_log_stress"]], model)
+    vitals = _specialist(
+        "vitals_agent", "Prepares blood pressure, glucose and weight entries and flags unsafe values.", "vitals",
+        [f["propose_log_blood_pressure"], f["propose_log_glucose"], f["propose_log_weight"]], model)
+    lifestyle = _specialist(
+        "lifestyle_agent", "Prepares sleep and workout log entries.", "sleep and exercise",
+        [f["propose_log_sleep"], f["propose_log_workout"]], model)
     return Agent(
         name="coach", model=model,
         description="Health coach coordinator.",
@@ -79,6 +91,7 @@ def build_agents(state: dict, model: str):
         tools=[
             f["get_patient_summary"], f["get_saved_records"],
             AgentTool(agent=nutrition), AgentTool(agent=medication), AgentTool(agent=wellbeing),
+            AgentTool(agent=vitals), AgentTool(agent=lifestyle),
         ],
     )
 

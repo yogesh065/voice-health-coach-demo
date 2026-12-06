@@ -11,7 +11,8 @@ import tools as T
 MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 DEFAULT_MODEL = MODELS[0]
 STT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
-MODE_ADK = "Google ADK multi-agent (4 agents)"
+N_AGENTS = 6
+MODE_ADK = f"Google ADK multi-agent ({N_AGENTS} agents)"
 MODE_SINGLE = "Single agent + function calling (faster)"
 
 RETRYABLE = (
@@ -24,8 +25,10 @@ SYSTEM = """You are a friendly demo health coach for a SYNTHETIC patient. Replie
 so keep them to 1-3 short sentences, plain text, no markdown, no lists.
 Rules:
 - Use tools for patient facts, saved records, food suggestions and logging. Never invent data.
-- To log a meal, medication or mood, call the matching propose_* tool. Then say you prepared it and
-  the user must press Approve. Never say it is already saved.
+- To log a meal, medication, mood, stress, sleep, weight, blood pressure, glucose or workout, call the
+  matching propose_* tool. Then say you prepared it and the user must press Approve. Never say it is
+  already saved.
+- If a tool returns a safety_alert, relay it clearly. If a value is blocked as implausible, ask the user to repeat it.
 - Never diagnose, never change medicine doses. Send those questions to a doctor.
 - If a tool says a food is blocked, explain why and offer a safe alternative."""
 
