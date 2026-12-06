@@ -1,4 +1,6 @@
 """Gemini agent with tools. Tools only PROPOSE writes; the user approves in the UI."""
+import time
+
 from google import genai
 from google.genai import types
 
@@ -8,6 +10,13 @@ from data import FOOD_DB
 # gemini-2.5-* was shut down on 2026-12-01. These are free-tier models, tried in order.
 DEFAULT_MODEL = "gemini-3.8-flash"
 FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+STT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+
+RETRYABLE = (
+    "404", "NOT_FOUND", "no longer available",
+    "503", "UNAVAILABLE", "high demand", "overloaded",
+    "429", "RESOURCE_EXHAUSTED",
+)
 
 SYSTEM = """You are a friendly demo health coach for a SYNTHETIC patient. Replies are spoken aloud,
 so keep them to 1-3 short sentences, plain text, no markdown, no lists.
@@ -23,29 +32,37 @@ def get_client(api_key: str):
     return genai.Client(api_key=api_key)
 
 
-def _is_model_missing(err: Exception) -> bool:
+def _retryable(err: Exception) -> bool:
     s = str(err)
-    return "404" in s or "NOT_FOUND" in s or "no longer available" in s
+    return any(k in s for k in RETRYABLE)
 
 
-def _generate(client, model: str, **kwargs):
-    """Try the chosen model, then fall back to other free models if it is unavailable."""
-    candidates = [model] + [m for m in FALLBACK_MODELS if m != model]
+def _generate(client, candidates: list, **kwargs):
+    """Try each model in order; retry once on overload; move on if unavailable or rate limited."""
     last = None
     for m in candidates:
-        try:
-            return client.models.generate_content(model=m, **kwargs)
-        except Exception as e:  # noqa: BLE001
-            last = e
-            if not _is_model_missing(e):
-                raise
+        for attempt in range(2):
+            try:
+                return client.models.generate_content(model=m, **kwargs)
+            except Exception as e:  # noqa: BLE001
+                last = e
+                if not _retryable(e):
+                    raise
+                if attempt == 0 and ("503" in str(e) or "UNAVAILABLE" in str(e)):
+                    time.sleep(1.5)
+                    continue
+                break
     raise last
+
+
+def _chain(model: str, base: list) -> list:
+    return [model] + [m for m in base if m != model]
 
 
 def transcribe(client, audio_bytes: bytes, model: str = DEFAULT_MODEL) -> str:
     resp = _generate(
         client,
-        model,
+        STT_MODELS,
         contents=[
             "Transcribe this audio verbatim. Output only the transcript, nothing else.",
             types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
@@ -121,7 +138,7 @@ def respond(client, messages: list, user_text: str, state: dict, model: str = DE
     try:
         resp = _generate(
             client,
-            model,
+            _chain(model, FALLBACK_MODELS),
             contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM, tools=make_tools(state), temperature=0.4
@@ -130,5 +147,5 @@ def respond(client, messages: list, user_text: str, state: dict, model: str = DE
         text = (resp.text or "").strip() or "Sorry, I didn't catch that. Could you say it again?"
     except Exception as e:  # noqa: BLE001
         gr.audit(state, "llm_error", error=str(e)[:200])
-        return f"Model error: {str(e)[:160]}"
+        return "All free Gemini models are busy right now. Please try again in a minute."
     return gr.scrub_output(text)
