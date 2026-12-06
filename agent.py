@@ -5,6 +5,7 @@ import time
 from google import genai
 from google.genai import types
 
+import extra_tools
 import guardrails as gr
 import memory_tools
 import privacy
@@ -18,7 +19,6 @@ N_AGENTS = 6
 MODE_ADK = f"Google ADK multi-agent ({N_AGENTS} agents)"
 MODE_SINGLE = "Single agent + function calling (faster)"
 ADK_MODEL_ATTEMPTS = 3
-SKILL_LOAD_TOOLS = ("load_skill", "load_skill_resource", "run_skill_script")
 
 RETRYABLE = (
     "404", "NOT_FOUND", "no longer available",
@@ -30,9 +30,9 @@ SYSTEM = """You are a friendly demo health coach for a SYNTHETIC patient. Replie
 so keep them to 1-3 short sentences, plain text, no markdown, no lists.
 The patient's name appears as [PATIENT] for privacy. Keep that token exactly as written.
 Rules:
-- Use tools for patient facts, saved records, history, food suggestions and logging. Never invent data.
+- Use tools for patient facts, saved records, history, food suggestions, calories, BMI, the medication schedule and logging. Never invent data.
 - For questions about the last days or trends, call get_history_summary (maximum 10 days).
-- To log a meal, medication, mood, stress, sleep, weight, blood pressure, glucose or workout, call the
+- To log a meal, medication, mood, stress, sleep, weight, blood pressure, glucose, workout or water, call the
   matching propose_* tool. Then say you prepared it and the user must press Approve. Never say it is
   already saved.
 - If a tool returns a safety_alert, relay it clearly. If a value is blocked as implausible, ask the user to repeat it.
@@ -71,8 +71,18 @@ def _chain(model: str) -> list:
     return [model] + [m for m in MODELS if m != model]
 
 
+def _usage(resp) -> tuple:
+    """(tokens_in, tokens_out) from a response. Output includes thinking tokens, which are billed as output."""
+    um = getattr(resp, "usage_metadata", None)
+    if not um:
+        return 0, 0
+    tin = int(getattr(um, "prompt_token_count", 0) or 0)
+    tout = int((getattr(um, "candidates_token_count", 0) or 0) + (getattr(um, "thoughts_token_count", 0) or 0))
+    return tin, tout
+
+
 def transcribe(client, audio_bytes: bytes):
-    """Return (transcript, model_used). Note: raw audio is sent to the model before any redaction."""
+    """Return (transcript, model_used, (tokens_in, tokens_out)). Raw audio goes to the model before any redaction."""
     resp, used = _generate(
         client,
         STT_MODELS,
@@ -81,7 +91,7 @@ def transcribe(client, audio_bytes: bytes):
             types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
         ],
     )
-    return (resp.text or "").strip(), used
+    return (resp.text or "").strip(), used, _usage(resp)
 
 
 def _steps_from(resp) -> list:
@@ -110,7 +120,7 @@ def _single_agent(client, messages, user_text, state, model):
             role = "user" if m["role"] == "user" else "model"
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=m["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
-    tool_map = memory_tools.extend(state, privacy.with_privacy(state, T.make_tools(state)))
+    tool_map = extra_tools.extend(state, memory_tools.extend(state, privacy.with_privacy(state, T.make_tools(state))))
     resp, used = _generate(
         client,
         _chain(model),
@@ -118,7 +128,7 @@ def _single_agent(client, messages, user_text, state, model):
         config=types.GenerateContentConfig(system_instruction=SYSTEM, tools=list(tool_map.values()), temperature=0.4),
     )
     text = (resp.text or "").strip() or "Sorry, I didn't catch that. Could you say it again?"
-    return text, used, _steps_from(resp)
+    return text, used, _steps_from(resp), _usage(resp)
 
 
 def _finalize(text: str, state: dict) -> str:
@@ -139,6 +149,13 @@ def _skills_used(trace: dict) -> list:
             m = re.search(r"['\"](?:skill_)?name['\"]:\s*['\"]([^'\"]+)['\"]", s["detail"])
             names.append(m.group(1) if m else "unknown-skill")
     return names
+
+
+def _usage_calls(trace: dict, fallback_model: str) -> dict:
+    calls = [{"agent": s.get("agent", "?"), "model": s.get("name") or fallback_model,
+              "tokens_in": s.get("tokens_in", 0), "tokens_out": s.get("tokens_out", 0)}
+             for s in trace["spans"] if s["kind"] == "llm"]
+    return {"calls": calls}
 
 
 def _run_adk(api_key, user_text, state, model, holder, input_findings, t0):
@@ -164,18 +181,20 @@ def _run_adk(api_key, user_text, state, model, holder, input_findings, t0):
         agents = ["coach"] + [n for n in adk_engine.AGENT_NAMES[1:] if n in called]
         label = "Google ADK multi-agent" + (f" (fell back from {model})" if m != model else "")
         meta = {"engine": label, "model": m, "agents": agents, "steps": [], "trace": trace,
-                "skills": _skills_used(trace), "latency": round(time.time() - t0, 1)}
+                "skills": _skills_used(trace), "usage": _usage_calls(trace, m),
+                "latency": round(time.time() - t0, 1)}
         return text, meta
     raise last
 
 
 def respond(client, api_key, messages, user_text, state, model, mode, holder, input_findings=None):
-    """Return (reply_text, meta). meta describes engine, model, agents, skills and the end-to-end trace."""
+    """Return (reply_text, meta). meta describes engine, model, agents, skills, usage and the trace."""
     t0 = time.time()
     if gr.is_emergency(user_text):
         gr.audit(state, "emergency_screen", text=user_text[:60])
         return gr.EMERGENCY_REPLY, {"engine": "Emergency screen (no LLM)", "model": "none",
-                                    "agents": ["guardrail"], "steps": [], "skills": [], "latency": 0.0}
+                                    "agents": ["guardrail"], "steps": [], "skills": [],
+                                    "usage": {"calls": []}, "latency": 0.0}
     note = ""
     if mode == MODE_ADK:
         try:
@@ -185,12 +204,14 @@ def respond(client, api_key, messages, user_text, state, model, mode, holder, in
             gr.audit(state, "adk_failed", error=str(e)[:200])
             note = " (ADK models busy or unavailable, used single agent)"
     try:
-        text, used, steps = _single_agent(client, messages, user_text, state, model)
+        text, used, steps, (tin, tout) = _single_agent(client, messages, user_text, state, model)
     except Exception as e:  # noqa: BLE001
         gr.audit(state, "llm_error", error=str(e)[:200])
         return ("All free Gemini models are busy right now. Please try again in a minute.",
                 {"engine": "error", "model": "none", "agents": [], "steps": [], "skills": [],
-                 "latency": round(time.time() - t0, 1)})
+                 "usage": {"calls": []}, "latency": round(time.time() - t0, 1)})
     meta = {"engine": "Single agent + function calling" + note, "model": used, "agents": ["single agent"],
-            "steps": steps, "skills": [], "latency": round(time.time() - t0, 1)}
+            "steps": steps, "skills": [],
+            "usage": {"calls": [{"agent": "single agent", "model": used, "tokens_in": tin, "tokens_out": tout}]},
+            "latency": round(time.time() - t0, 1)}
     return _finalize(text, state), meta

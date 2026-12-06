@@ -31,7 +31,7 @@ SAFE_FALLBACK = (
     "I can't advise on changing medicines or doses. Please speak with your doctor or pharmacist about that."
 )
 
-READING_KINDS = ("sleep", "weight", "blood_pressure", "glucose", "workout", "stress")
+READING_KINDS = ("sleep", "weight", "blood_pressure", "glucose", "workout", "stress", "hydration")
 KINDS = ("meal", "medication", "wellbeing") + READING_KINDS
 
 # (field, min, max) plausible ranges. Anything outside is rejected, never saved.
@@ -41,6 +41,7 @@ RULES = {
     "glucose": [("mg_dl", 20, 600)],
     "workout": [("minutes", 1, 600)],
     "stress": [("level", 1, 10)],
+    "hydration": [("ml", 50, 5000)],
     "blood_pressure": [("systolic", 60, 260), ("diastolic", 30, 160)],
 }
 

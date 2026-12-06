@@ -9,6 +9,7 @@ FIELDS = {
     "workout": ["minutes"],
     "stress": ["level"],
     "meal": ["calories"],
+    "hydration": ["ml"],
 }
 MAX_DAYS = 10
 
@@ -17,7 +18,7 @@ def extend(state: dict, tool_map: dict) -> dict:
     def get_history_summary(days: int = 10, record_type: str = "") -> dict:
         """Summarize the patient's saved records from the last N days (maximum 10).
         Optionally filter by record_type: meal, medication, wellbeing, sleep, weight, blood_pressure,
-        glucose, workout or stress. Returns counts plus first, last, average, min and max per field."""
+        glucose, workout, stress or hydration. Returns counts plus first, last, average, min and max per field."""
         days = max(1, min(int(days), MAX_DAYS))
         today = dt.date.today()
         cutoff = (today - dt.timedelta(days=days - 1)).isoformat()

@@ -1,4 +1,4 @@
-"""Google ADK callbacks: tracing plus privacy shield on every agent.
+"""Google ADK callbacks: tracing, token usage and privacy shield on every agent.
 
 Parameter names must match ADK's documented names exactly.
 """
@@ -40,15 +40,17 @@ def make_callbacks(state: dict) -> dict:
         t = tracing.current()
         if t:
             t.open("llm", str(getattr(llm_request, "model", None) or "model"),
-                   "PII masked: " + privacy.fmt(found) if found else "")
+                   "PII masked: " + privacy.fmt(found) if found else "", agent=callback_context.agent_name)
         return None
 
     def after_model_callback(callback_context, llm_response):
-        detail = ""
+        detail, tin, tout = "", 0, 0
         try:
             um = llm_response.usage_metadata
             if um:
-                detail = f"tokens in={um.prompt_token_count} out={um.candidates_token_count}"
+                tin = int(getattr(um, "prompt_token_count", 0) or 0)
+                tout = int((getattr(um, "candidates_token_count", 0) or 0) + (getattr(um, "thoughts_token_count", 0) or 0))
+                detail = f"tokens in={tin} out={tout}"
             parts = (llm_response.content.parts if llm_response.content else None) or []
             for part in parts:
                 if getattr(part, "text", None) and _on():
@@ -63,7 +65,7 @@ def make_callbacks(state: dict) -> dict:
             pass
         t = tracing.current()
         if t:
-            t.close("llm", detail.strip(" |"))
+            t.close("llm", detail.strip(" |"), tokens_in=tin, tokens_out=tout)
         return None
 
     def before_tool_callback(tool, args, tool_context):

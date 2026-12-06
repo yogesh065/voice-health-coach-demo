@@ -1,19 +1,28 @@
-"""Visual layer: CSS theme, hero banner, live agent-flow diagram and small HTML helpers."""
+"""Visual layer: themes, CSS, hero banner, live agent-flow diagram, chips and HTML helpers."""
 import streamlit as st
 
 GITHUB = "https://github.com/yogesh065/voice-health-coach-demo"
 LINKEDIN = "https://www.linkedin.com/in/yogesh-mane-69a47b247"
 
-CSS = """<style>
+# name: (accent A, accent B, hero gradient 1, 2, 3)
+THEMES = {
+    "Violet": ("#7C5CFF", "#22D3EE", "#1b1f4b", "#2a1f63", "#0f3d57"),
+    "Ocean": ("#2563EB", "#06B6D4", "#0b2447", "#19376d", "#0a4a5c"),
+    "Forest": ("#10B981", "#84CC16", "#0d2b22", "#14532d", "#1a3d2e"),
+    "Sunset": ("#F97316", "#EC4899", "#3b1d12", "#5b1f3a", "#4a2a12"),
+    "Rose": ("#F43F5E", "#A855F7", "#3a1020", "#4a1d55", "#2e1a4a"),
+}
+
+CSS_BASE = """<style>
 .block-container {padding-top: 1.1rem; max-width: 1320px;}
 .hero {border-radius: 20px; padding: 24px 30px; margin-bottom: 12px;
-  background: linear-gradient(135deg, #1b1f4b 0%, #2a1f63 45%, #0f3d57 100%);
+  background: linear-gradient(135deg, __H1__ 0%, __H2__ 45%, __H3__ 100%);
   border: 1px solid rgba(255,255,255,.09); box-shadow: 0 10px 40px rgba(0,0,0,.35);}
 .hero h1 {font-size: 2.0rem; margin: 0 0 6px 0; padding: 0; line-height: 1.15;
-  background: linear-gradient(90deg, #ffffff, #a5b4fc, #67e8f9);
+  background: linear-gradient(90deg, #ffffff, __B__);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;}
-.hero p {color: #c7d2fe; margin: 0 0 12px 0; font-size: 1.0rem;}
-.hero a {color: #a5f3fc; text-decoration: none; font-weight: 600; margin-right: 16px;}
+.hero p {color: #dbe4ff; margin: 0 0 12px 0; font-size: 1.0rem;}
+.hero a {color: __B__; text-decoration: none; font-weight: 600; margin-right: 16px;}
 .badge {display: inline-block; padding: 4px 11px; margin: 0 6px 6px 0; border-radius: 999px;
   font-size: .78rem; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.15); color: #e0e7ff;}
 .flowwrap {border: 1px solid #222a4d; border-radius: 16px; padding: 10px 14px; margin: 8px 0 12px 0;
@@ -23,18 +32,23 @@ CSS = """<style>
 .node {padding: 6px 11px; border-radius: 12px; font-size: .82rem; background: #141B34;
   border: 1px solid #2a3358; color: #aab4d8; transition: all .25s;}
 .node.soft {border-color: #1f6f5b; color: #7ee0c3;}
-.node.on {background: linear-gradient(135deg, #7C5CFF, #22D3EE); color: #fff; border-color: transparent;
-  box-shadow: 0 0 18px rgba(124,92,255,.65); animation: pulse 1.8s ease-in-out infinite;}
+.node.on {background: linear-gradient(135deg, __A__, __B__); color: #fff; border-color: transparent;
+  box-shadow: 0 0 18px __A__; animation: pulse 1.8s ease-in-out infinite;}
 .group {display: inline-flex; flex-wrap: wrap; gap: 6px; padding: 6px; border: 1px dashed #2a3358; border-radius: 14px;}
 .arrow {color: #586089;}
 .banner {border-radius: 14px; padding: 10px 14px; margin: 10px 0 6px 0; font-weight: 600;
-  background: linear-gradient(135deg, rgba(124,92,255,.24), rgba(34,211,238,.16));
-  border: 1px solid rgba(124,92,255,.55);}
+  background: linear-gradient(135deg, rgba(255,255,255,.07), rgba(255,255,255,.03));
+  border: 1px solid __A__;}
 .insight {padding: 8px 12px; border-radius: 12px; margin: 6px 0; border: 1px solid #252d52;
   background: rgba(20,27,52,.6); font-size: .92rem;}
 .insight.warn {border-color: #a8742a; background: rgba(168,116,42,.14);}
 .insight.good {border-color: #1f6f5b; background: rgba(31,111,91,.14);}
-.streak {font-size: 1.05rem; font-weight: 700;}
+.chip {display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .74rem; font-weight: 700; margin: 0 0 4px 4px;}
+.chip.good {background: rgba(16,185,129,.18); color: #6ee7b7;}
+.chip.info {background: rgba(96,165,250,.18); color: #93c5fd;}
+.chip.warn {background: rgba(245,158,11,.18); color: #fcd34d;}
+.chip.bad {background: rgba(239,68,68,.20); color: #fca5a5;}
+.tokens {font-size: .8rem; color: #9aa5cf;}
 @keyframes pulse {0%,100% {transform: scale(1);} 50% {transform: scale(1.05);}}
 @media (prefers-reduced-motion: reduce) {.node.on {animation: none;}}
 @media (max-width: 640px) {.hero {padding: 16px;} .hero h1 {font-size: 1.4rem;} .node {font-size: .74rem; padding: 5px 8px;}}
@@ -42,17 +56,28 @@ CSS = """<style>
   background: rgba(255,255,255,.03); padding: 12px 16px;}
 [data-testid="stMetric"] {padding: 2px 4px;}
 .stTabs [data-baseweb="tab"] {font-weight: 600; padding: 8px 16px;}
+.stTabs [aria-selected="true"] {color: __A__ !important;}
+.stTabs [data-baseweb="tab-highlight"] {background-color: __A__ !important;}
 .stButton > button, .stDownloadButton > button {border-radius: 12px;}
+.stButton > button:hover, .stDownloadButton > button:hover {border-color: __A__; color: __A__;}
 </style>"""
 
 
-def inject():
-    st.markdown(CSS, unsafe_allow_html=True)
+def palette(theme: str = "Violet"):
+    t = THEMES.get(theme, THEMES["Violet"])
+    return t[0], t[1]
+
+
+def inject(theme: str = "Violet"):
+    a, b, h1, h2, h3 = THEMES.get(theme, THEMES["Violet"])
+    css = (CSS_BASE.replace("__A__", a).replace("__B__", b)
+           .replace("__H1__", h1).replace("__H2__", h2).replace("__H3__", h3))
+    st.markdown(css, unsafe_allow_html=True)
 
 
 def hero():
     badges = ["Google ADK", "6 agents", "Agent skills", "Voice + text", "Propose-then-commit",
-              "Guardrails", "Tracing", "Privacy shield", "10-day memory", "Free tier"]
+              "Guardrails", "Tracing", "Token and cost meter", "Privacy shield", "10-day memory", "Free tier"]
     b = "".join(f'<span class="badge">{x}</span>' for x in badges)
     html = (
         '<div class="hero"><h1>🩺 Voice + Text Health Coach</h1>'
@@ -70,6 +95,14 @@ def banner(text: str):
 
 def insight(icon: str, text: str, level: str = "info"):
     st.markdown(f'<div class="insight {level}">{icon} {text}</div>', unsafe_allow_html=True)
+
+
+def chip(text: str, level: str = "info"):
+    st.markdown(f'<span class="chip {level}">{text}</span>', unsafe_allow_html=True)
+
+
+def tokens_line(text: str):
+    st.markdown(f'<div class="tokens">{text}</div>', unsafe_allow_html=True)
 
 
 def flow(active=None, privacy_on=True):

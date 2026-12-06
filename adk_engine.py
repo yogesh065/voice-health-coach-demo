@@ -1,15 +1,15 @@
 """Multi-agent engine built on Google ADK.
 
   coach (coordinator)            skills: daily-checkin-summary, memory-recall, escalation-protocol
-   |-- nutrition_agent           skills: diabetes-friendly-meals
-   |-- medication_agent
+   |-- nutrition_agent           tools: suggest_foods, propose_log_meal, get_calorie_summary; skill: diabetes-friendly-meals
+   |-- medication_agent          tools: get_patient_summary, get_medication_schedule, propose_log_medication
    |-- wellbeing_agent           skills: escalation-protocol
-   |-- vitals_agent              skills: vitals-interpretation, escalation-protocol
-   `-- lifestyle_agent           skills: sleep-and-activity-coaching
+   |-- vitals_agent              tools: BP, glucose, weight, calculate_bmi; skills: vitals-interpretation, escalation-protocol
+   `-- lifestyle_agent           tools: sleep, workout, hydration; skill: sleep-and-activity-coaching
 
 Specialists are exposed to the coordinator as AgentTools. Skills are loaded on demand through
 ADK's SkillToolset (progressive disclosure). Every agent carries the same ADK callbacks
-(callbacks.py) for end-to-end tracing and the privacy shield.
+(callbacks.py) for end-to-end tracing, token usage and the privacy shield.
 """
 import asyncio
 import inspect
@@ -24,6 +24,7 @@ from google.adk.tools.agent_tool import AgentTool
 from google.genai import types
 
 import callbacks as CB
+import extra_tools
 import memory_tools
 import privacy
 import skills_catalog as SK
@@ -33,21 +34,22 @@ import tracing
 APP = "voice_health_coach"
 AGENTS = [
     ("coach", "Coordinator: talks to the patient, delegates to specialists"),
-    ("nutrition_agent", "Safe food ideas and meal logging"),
-    ("medication_agent", "Medication adherence logging"),
+    ("nutrition_agent", "Safe food ideas, calorie summary and meal logging"),
+    ("medication_agent", "Medication schedule and adherence logging"),
     ("wellbeing_agent", "Mood and stress logging"),
-    ("vitals_agent", "Blood pressure, glucose and weight logging"),
-    ("lifestyle_agent", "Sleep and workout logging"),
+    ("vitals_agent", "Blood pressure, glucose, weight and BMI"),
+    ("lifestyle_agent", "Sleep, workout and water logging"),
 ]
 AGENT_NAMES = [a for a, _ in AGENTS]
 
 COACH_INSTRUCTION = """You are the coordinator of a demo health coach for a SYNTHETIC patient.
 Your reply is spoken aloud: 1-3 short sentences, plain text, no markdown, no lists.
 The patient's name appears as [PATIENT] for privacy. Keep that token exactly as written.
-Delegate: nutrition_agent for food ideas and meal logging, medication_agent for medication logging,
-wellbeing_agent for mood and stress, vitals_agent for blood pressure, glucose and weight,
-lifestyle_agent for sleep and workouts. Use get_saved_records for what was saved in this session,
-get_history_summary for the last 10 days, and get_patient_summary for patient facts. Never invent data.
+Delegate: nutrition_agent for food ideas, calorie totals and meal logging; medication_agent for the
+medication schedule and logging; wellbeing_agent for mood and stress; vitals_agent for blood pressure,
+glucose, weight and BMI; lifestyle_agent for sleep, workouts and water intake.
+Use get_saved_records for what was saved in this session, get_history_summary for the last 10 days,
+and get_patient_summary for patient facts. Never invent data.
 Never say something is saved: logs are only prepared and the user must press Approve.
 Skills: load a skill only when the user asks for a summary, history, guidance or a safety question.
 For plain logging, do not load any skill.
@@ -85,8 +87,12 @@ def _skill_tools(agent_name: str) -> list:
         return []
 
 
+def all_tools(state: dict) -> dict:
+    return extra_tools.extend(state, memory_tools.extend(state, privacy.with_privacy(state, T.make_tools(state))))
+
+
 def build_agents(state: dict, model: str):
-    f = memory_tools.extend(state, privacy.with_privacy(state, T.make_tools(state)))
+    f = all_tools(state)
     cb = CB.make_callbacks(state)
 
     def specialist(name, description, role, tool_list):
@@ -99,20 +105,20 @@ def build_agents(state: dict, model: str):
         )
 
     nutrition = specialist(
-        "nutrition_agent", "Suggests safe foods and prepares meal log entries.", "nutrition",
-        [f["suggest_foods"], f["propose_log_meal"]])
+        "nutrition_agent", "Suggests safe foods, summarizes calories and prepares meal log entries.", "nutrition",
+        [f["suggest_foods"], f["propose_log_meal"], f["get_calorie_summary"]])
     medication = specialist(
-        "medication_agent", "Prepares medication adherence log entries.", "medication",
-        [f["get_patient_summary"], f["propose_log_medication"]])
+        "medication_agent", "Shows the medication schedule and prepares adherence log entries.", "medication",
+        [f["get_patient_summary"], f["get_medication_schedule"], f["propose_log_medication"]])
     wellbeing = specialist(
         "wellbeing_agent", "Prepares mood and stress log entries.", "mood and stress",
         [f["propose_log_wellbeing"], f["propose_log_stress"]])
     vitals = specialist(
-        "vitals_agent", "Prepares blood pressure, glucose and weight entries and flags unsafe values.", "vitals",
-        [f["propose_log_blood_pressure"], f["propose_log_glucose"], f["propose_log_weight"]])
+        "vitals_agent", "Prepares blood pressure, glucose and weight entries, flags unsafe values and calculates BMI.", "vitals",
+        [f["propose_log_blood_pressure"], f["propose_log_glucose"], f["propose_log_weight"], f["calculate_bmi"]])
     lifestyle = specialist(
-        "lifestyle_agent", "Prepares sleep and workout log entries.", "sleep and exercise",
-        [f["propose_log_sleep"], f["propose_log_workout"]])
+        "lifestyle_agent", "Prepares sleep, workout and water intake entries.", "sleep, exercise and hydration",
+        [f["propose_log_sleep"], f["propose_log_workout"], f["propose_log_hydration"]])
     return Agent(
         name="coach", model=model,
         description="Health coach coordinator.",

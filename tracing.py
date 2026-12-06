@@ -2,6 +2,7 @@
 
 Spans: guardrail / privacy (pre-checks), agent, llm, tool. Nesting follows the call stack,
 so coach -> nutrition_agent (as a tool) -> its llm and tool calls appear as a tree.
+llm spans also carry agent, tokens_in and tokens_out for usage and cost reporting.
 """
 import contextvars
 import time
@@ -27,7 +28,7 @@ class Trace:
             "detail": detail[:200], "start_ms": 0, "dur_ms": dur_ms, "_t": None,
         })
 
-    def open(self, kind: str, name: str, detail: str = ""):
+    def open(self, kind: str, name: str, detail: str = "", **extra):
         sp = {
             "id": len(self.spans) + 1,
             "parent": self.stack[-1]["id"] if self.stack else 0,
@@ -35,17 +36,19 @@ class Trace:
             "kind": kind, "name": name, "detail": detail[:200],
             "start_ms": self._now_ms(), "dur_ms": None, "_t": time.perf_counter(),
         }
+        sp.update(extra)
         self.spans.append(sp)
         self.stack.append(sp)
         return sp
 
-    def close(self, kind: str, detail: str = ""):
+    def close(self, kind: str, detail: str = "", **extra):
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i]["kind"] == kind:
                 sp = self.stack.pop(i)
                 sp["dur_ms"] = int((time.perf_counter() - sp["_t"]) * 1000)
                 if detail:
                     sp["detail"] = detail[:200]
+                sp.update(extra)
                 return sp
         return None
 
