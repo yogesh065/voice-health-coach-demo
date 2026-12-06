@@ -17,7 +17,7 @@ ss = st.session_state
 
 if "store" not in ss:
     ss.store = {"patient": copy.deepcopy(PATIENT), "pending": [], "records": [], "audit": []}
-    ss.messages = [{"role": "assistant", "content": "Hi Asha, I'm your demo health coach. Type or tap the mic and talk to me."}]
+    ss.messages = [{"role": "assistant", "content": "Hi Asha, I'm your demo health coach. Type a message or tap the mic in the chat bar to talk to me."}]
     ss.last_audio = None
     ss.last_import = None
     ss.tts_bytes = None
@@ -31,6 +31,14 @@ def secret(name: str, default: str = "") -> str:
         return st.secrets[name]
     except Exception:  # noqa: BLE001
         return os.environ.get(name, default)
+
+
+def field(value, key):
+    """Read a field from the chat input value (dict-like or attribute style)."""
+    try:
+        return value[key]
+    except Exception:  # noqa: BLE001
+        return getattr(value, key, None)
 
 
 def import_records(raw: bytes) -> int:
@@ -114,38 +122,6 @@ if adk_on:
             "- **lifestyle_agent**: sleep and workout logging"
         )
 
-user_text, user_meta = None, None
-audio = st.audio_input("🎙️ Speak to the coach")
-typed = st.chat_input("...or type a message")
-
-if not api_key:
-    st.info("Add your free Gemini API key in the sidebar to start.")
-elif audio is not None or typed:
-    client = agent.get_client(api_key)
-    if typed:
-        user_text, user_meta = typed, {"typed": True}
-    elif audio is not None:
-        raw = audio.getvalue()
-        digest = hashlib.md5(raw).hexdigest()
-        if digest != ss.last_audio:
-            ss.last_audio = digest
-            with st.spinner("Transcribing..."):
-                try:
-                    t0 = time.time()
-                    user_text, stt_model = agent.transcribe(client, raw)
-                    user_meta = {"stt_model": stt_model, "stt_s": round(time.time() - t0, 1)}
-                except Exception as e:  # noqa: BLE001
-                    st.error(f"Transcription failed: {str(e)[:120]}")
-    if user_text:
-        with st.spinner("Thinking..."):
-            reply, meta = agent.respond(client, api_key, ss.messages, user_text, store, model, mode, ss)
-        ss.messages += [
-            {"role": "user", "content": user_text, "meta": user_meta},
-            {"role": "assistant", "content": reply, "meta": meta},
-        ]
-        ss.tts_bytes, ss.tts_label = (speech.synthesize(reply, speech.VOICES[voice_label]) if speak else (None, ""))
-        ss.autoplay = True
-
 
 def show_meta(m: dict):
     meta = m.get("meta")
@@ -166,6 +142,47 @@ def show_meta(m: dict):
 
 
 left, right = st.columns([3, 2])
+
+# Chat input is pinned to the bottom of the page. With accept_audio the mic sits inside the same bar.
+typed, audio = None, None
+try:
+    chat_val = st.chat_input("Type a message or tap the mic to talk...", accept_audio=True)
+    if chat_val:
+        typed = field(chat_val, "text") or None
+        audio = field(chat_val, "audio")
+except TypeError:
+    chat_val = st.chat_input("Type a message...")
+    typed = chat_val or None
+    audio = st.audio_input("🎙️ Speak to the coach (update Streamlit to put the mic in the chat bar)")
+
+user_text, user_meta = None, None
+if not api_key:
+    st.info("Add your free Gemini API key in the sidebar to start.")
+elif typed or audio is not None:
+    client = agent.get_client(api_key)
+    if typed:
+        user_text, user_meta = typed, {"typed": True}
+    else:
+        raw = audio.getvalue()
+        digest = hashlib.md5(raw).hexdigest()
+        if digest != ss.last_audio:
+            ss.last_audio = digest
+            with st.spinner("Transcribing..."):
+                try:
+                    t0 = time.time()
+                    user_text, stt_model = agent.transcribe(client, raw)
+                    user_meta = {"stt_model": stt_model, "stt_s": round(time.time() - t0, 1)}
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"Transcription failed: {str(e)[:120]}")
+    if user_text:
+        with st.spinner("Thinking..."):
+            reply, meta = agent.respond(client, api_key, ss.messages, user_text, store, model, mode, ss)
+        ss.messages += [
+            {"role": "user", "content": user_text, "meta": user_meta},
+            {"role": "assistant", "content": reply, "meta": meta},
+        ]
+        ss.tts_bytes, ss.tts_label = (speech.synthesize(reply, speech.VOICES[voice_label]) if speak else (None, ""))
+        ss.autoplay = True
 
 with left:
     for m in ss.messages:
