@@ -9,7 +9,7 @@
 
 Specialists are exposed to the coordinator as AgentTools. Every agent carries the same ADK
 callbacks (callbacks.py) for end-to-end tracing and the privacy shield. The ADK session keeps
-conversation memory for the whole Streamlit session.
+conversation memory for the whole Streamlit session (one engine and session per model).
 """
 import asyncio
 import inspect
@@ -142,10 +142,12 @@ class AdkEngine:
 
 
 def get_engine(holder, state: dict, model: str, api_key: str) -> AdkEngine:
+    """One engine (and ADK session) per model, so a fallback model does not wipe the main one."""
     os.environ["GOOGLE_API_KEY"] = api_key
     os.environ.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
-    eng = holder.get("_adk")
-    if eng is None or eng.model != model:
-        eng = AdkEngine(state, model)
-        holder["_adk"] = eng
-    return eng
+    if not isinstance(holder.get("_adk"), dict):
+        holder["_adk"] = {}
+    engines = holder["_adk"]
+    if model not in engines:
+        engines[model] = AdkEngine(state, model)
+    return engines[model]

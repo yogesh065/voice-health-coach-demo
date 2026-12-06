@@ -151,12 +151,12 @@ with st.sidebar:
     st.caption("Meds: " + "; ".join(f"{m['name']} ({m['schedule']})" for m in p["medications"]))
     st.divider()
     st.subheader("Memory and demo data")
-    if st.button("Load sample week (dummy data)", use_container_width=True):
+    if st.button("Load sample week (dummy data)", width="stretch"):
         st.success(f"Added {load_sample_week()} sample records.")
         st.rerun()
     st.download_button(
         "Download memory (JSON)", json.dumps(store["records"], indent=2),
-        file_name="health_coach_memory.json", mime="application/json", use_container_width=True,
+        file_name="health_coach_memory.json", mime="application/json", width="stretch",
     )
     up = st.file_uploader("Restore memory (JSON)", type="json")
     if up is not None:
@@ -166,7 +166,7 @@ with st.sidebar:
             ss.last_import = h
             st.success(f"Restored {import_records(raw)} records.")
     st.warning("Demo with dummy data. Not medical advice and not HIPAA compliant.")
-    if st.button("Reset demo", use_container_width=True):
+    if st.button("Reset demo", width="stretch"):
         for k in list(ss.keys()):
             del ss[k]
         st.rerun()
@@ -215,14 +215,14 @@ def show_meta(m: dict, idx: int):
             st.dataframe(
                 [{"#": s["id"], "parent": s["parent"], "kind": s["kind"], "name": s["name"],
                   "start_ms": s["start_ms"], "dur_ms": s["dur_ms"], "detail": s["detail"]} for s in trace["spans"]],
-                use_container_width=True,
+                width="stretch",
             )
             st.download_button("Download trace (JSON)", json.dumps(trace, indent=2),
                                file_name=f"trace_{trace['request_id']}.json", mime="application/json",
                                key=f"dl_trace_{idx}")
     elif meta.get("steps"):
         with st.expander(f"Tool trace ({len(meta['steps'])} steps)"):
-            st.dataframe(meta["steps"], use_container_width=True)
+            st.dataframe(meta["steps"], width="stretch")
 
 
 tab_chat, tab_dash, tab_data = st.tabs(["💬 Coach", "📊 Dashboard", "🧾 Records, privacy, audit"])
@@ -231,7 +231,7 @@ with tab_chat:
     chip_text = None
     chip_cols = st.columns(len(CHIPS))
     for col, (label, text) in zip(chip_cols, CHIPS):
-        if col.button(label, key=f"chip_{label}", use_container_width=True):
+        if col.button(label, key=f"chip_{label}", width="stretch"):
             chip_text = text
 
     user_text, user_meta = None, None
@@ -290,11 +290,11 @@ with tab_chat:
             for item in pending:
                 (st.warning if "[FLAGGED]" in item["summary"] else st.info)(item["summary"])
                 b1, b2 = st.columns(2)
-                if b1.button("Approve", key=f"ok_{item['id']}", use_container_width=True):
+                if b1.button("Approve", key=f"ok_{item['id']}", width="stretch"):
                     ok, msg = gr.commit(store, item["id"])
                     (st.success if ok else st.error)(msg)
                     st.rerun()
-                if b2.button("Reject", key=f"no_{item['id']}", use_container_width=True):
+                if b2.button("Reject", key=f"no_{item['id']}", width="stretch"):
                     gr.reject(store, item["id"])
                     st.rerun()
         with st.container(border=True):
@@ -397,7 +397,7 @@ with tab_dash:
 with tab_data:
     st.subheader("Saved records")
     if records:
-        st.dataframe(records[::-1], use_container_width=True)
+        st.dataframe(records[::-1], width="stretch")
     else:
         st.caption("No records yet.")
 
@@ -408,9 +408,9 @@ with tab_data:
         value="Hi, my name is Rohan Patil. Call me on 9876543210 or rohan@example.com. "
               "Dr. Mehta saw me on 12/03/2026, MRN 4455667. BP was 128/82.",
     )
-    masked, found = privacy.redact(sample, privacy.name_tokens(store["patient"]["name"]))
+    masked, found_pg = privacy.redact(sample, privacy.name_tokens(store["patient"]["name"]))
     st.code(masked, language="text")
-    st.caption("Masked: " + (privacy.fmt(found) if found else "nothing found") + ". Clinical values like 128/82 are kept.")
+    st.caption("Masked: " + (privacy.fmt(found_pg) if found_pg else "nothing found") + ". Clinical values like 128/82 are kept.")
     with st.expander("What this shield does and does not do"):
         st.markdown(
             "- **Input shield:** masks identifiers in your text before any model sees it.\n"
@@ -422,7 +422,7 @@ with tab_data:
         )
 
     with st.expander("Audit log"):
-        st.dataframe(store["audit"][::-1], use_container_width=True)
+        st.dataframe(store["audit"][::-1], width="stretch")
     if adk_on:
         with st.expander("Agent team"):
             st.markdown(

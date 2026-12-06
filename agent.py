@@ -15,6 +15,7 @@ STT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flas
 N_AGENTS = 6
 MODE_ADK = f"Google ADK multi-agent ({N_AGENTS} agents)"
 MODE_SINGLE = "Single agent + function calling (faster)"
+ADK_MODEL_ATTEMPTS = 3
 
 RETRYABLE = (
     "404", "NOT_FOUND", "no longer available",
@@ -126,6 +127,34 @@ def _finalize(text: str, state: dict) -> str:
     return privacy.restore(text, state["patient"]["name"])
 
 
+def _run_adk(api_key, user_text, state, model, holder, input_findings, t0):
+    """Try ADK on up to ADK_MODEL_ATTEMPTS free models. Returns (text, meta) or raises the last error."""
+    import adk_engine
+
+    pre = []
+    if input_findings:
+        pre.append(("privacy", "input shield", "masked before model: " + privacy.fmt(input_findings), 0))
+    pre.append(("guardrail", "emergency screen", "no emergency phrase", 0))
+    last = None
+    for m in _chain(model)[:ADK_MODEL_ATTEMPTS]:
+        try:
+            eng = adk_engine.get_engine(holder, state, m, api_key)
+            text, trace = eng.run(user_text, pre)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            gr.audit(state, "adk_model_failed", model=m, error=str(e)[:120])
+            if not _retryable(e):
+                raise
+            continue
+        called = [s["name"] for s in trace["spans"] if s["kind"] == "tool"]
+        agents = ["coach"] + [n for n in adk_engine.AGENT_NAMES[1:] if n in called]
+        label = "Google ADK multi-agent" + (f" (fell back from {model})" if m != model else "")
+        meta = {"engine": label, "model": m, "agents": agents, "steps": [], "trace": trace,
+                "latency": round(time.time() - t0, 1)}
+        return text, meta
+    raise last
+
+
 def respond(client, api_key, messages, user_text, state, model, mode, holder, input_findings=None):
     """Return (reply_text, meta). meta describes engine, model, agents and the end-to-end trace."""
     t0 = time.time()
@@ -136,22 +165,11 @@ def respond(client, api_key, messages, user_text, state, model, mode, holder, in
     note = ""
     if mode == MODE_ADK:
         try:
-            import adk_engine
-
-            pre = []
-            if input_findings:
-                pre.append(("privacy", "input shield", "masked before model: " + privacy.fmt(input_findings), 0))
-            pre.append(("guardrail", "emergency screen", "no emergency phrase", 0))
-            eng = adk_engine.get_engine(holder, state, model, api_key)
-            text, trace = eng.run(user_text, pre)
-            called = [s["name"] for s in trace["spans"] if s["kind"] == "tool"]
-            agents = ["coach"] + [n for n in adk_engine.AGENT_NAMES[1:] if n in called]
-            meta = {"engine": "Google ADK multi-agent", "model": model, "agents": agents,
-                    "steps": [], "trace": trace, "latency": round(time.time() - t0, 1)}
+            text, meta = _run_adk(api_key, user_text, state, model, holder, input_findings, t0)
             return _finalize(text, state), meta
         except Exception as e:  # noqa: BLE001
             gr.audit(state, "adk_failed", error=str(e)[:200])
-            note = " (ADK unavailable, fell back)"
+            note = " (ADK models busy or unavailable, used single agent)"
     try:
         text, used, steps = _single_agent(client, messages, user_text, state, model)
     except Exception as e:  # noqa: BLE001
