@@ -10,15 +10,17 @@ import streamlit as st
 
 import agent
 import guardrails as gr
+import privacy
 import speech
 import tools as T
+import tracing
 from data import PATIENT
 
 st.set_page_config(page_title="Voice Health Coach Demo", page_icon="🩺", layout="wide")
 ss = st.session_state
 
 if "store" not in ss:
-    ss.store = {"patient": copy.deepcopy(PATIENT), "pending": [], "records": [], "audit": []}
+    ss.store = {"patient": copy.deepcopy(PATIENT), "pending": [], "records": [], "audit": [], "privacy_on": True}
     ss.messages = [{"role": "assistant", "content": "Hi Asha, I'm your demo health coach. Type a message, tap a quick action, or tap the mic in the chat bar to talk to me."}]
     ss.last_audio = None
     ss.last_import = None
@@ -135,6 +137,9 @@ with st.sidebar:
     model = st.selectbox("Reply model", agent.MODELS, index=0)
     speak = st.toggle("Speak replies", value=True)
     voice_label = st.selectbox("Voice", list(speech.VOICES))
+    privacy_on = st.toggle("🔒 Privacy shield", value=True,
+                           help="Masks identifiers before the model sees them and checks model output.")
+    store["privacy_on"] = privacy_on
     st.caption("Transcription uses the lightest free model available (shown under each voice message).")
     st.divider()
     p = store["patient"]
@@ -160,14 +165,14 @@ with st.sidebar:
         if ss.last_import != h:
             ss.last_import = h
             st.success(f"Restored {import_records(raw)} records.")
-    st.warning("Demo with dummy data. Not medical advice.")
+    st.warning("Demo with dummy data. Not medical advice and not HIPAA compliant.")
     if st.button("Reset demo", use_container_width=True):
         for k in list(ss.keys()):
             del ss[k]
         st.rerun()
 
 st.title("🩺 Voice + Text Health Coach")
-st.caption("Google ADK multi-agent system with tools, a propose-then-commit write gate, and safety guardrails.")
+st.caption("Google ADK multi-agent system with tools, a propose-then-commit write gate, tracing and a privacy shield.")
 
 adk_on = mode == agent.MODE_ADK
 m1, m2, m3, m4 = st.columns(4)
@@ -189,25 +194,38 @@ except TypeError:
     audio = st.audio_input("🎙️ Speak to the coach (update Streamlit to put the mic in the chat bar)")
 
 
-def show_meta(m: dict):
+def show_meta(m: dict, idx: int):
     meta = m.get("meta")
     if not meta:
         return
     if m["role"] == "user":
-        if meta.get("typed"):
-            st.caption("⌨️ typed")
-        else:
-            st.caption(f"🎙️ Transcribed by `{meta['stt_model']}` in {meta['stt_s']}s")
+        bits = []
+        bits.append("⌨️ typed" if meta.get("typed") else f"🎙️ Transcribed by `{meta['stt_model']}` in {meta['stt_s']}s")
+        if meta.get("redacted"):
+            bits.append(f"🔒 masked before the model: {privacy.fmt(meta['redacted'])}")
+        st.caption(" · ".join(bits))
         return
     st.caption(
         f"🧠 {meta['engine']} · model `{meta['model']}` · {meta['latency']}s · agents: {', '.join(meta['agents'])}"
     )
-    if meta.get("steps"):
-        with st.expander(f"Agent trace ({len(meta['steps'])} steps)"):
+    trace = meta.get("trace")
+    if trace:
+        with st.expander(f"End-to-end trace · request {trace['request_id']} · {trace['total_ms']} ms · {len(trace['spans'])} spans"):
+            st.code(tracing.render_waterfall(trace), language="text")
+            st.dataframe(
+                [{"#": s["id"], "parent": s["parent"], "kind": s["kind"], "name": s["name"],
+                  "start_ms": s["start_ms"], "dur_ms": s["dur_ms"], "detail": s["detail"]} for s in trace["spans"]],
+                use_container_width=True,
+            )
+            st.download_button("Download trace (JSON)", json.dumps(trace, indent=2),
+                               file_name=f"trace_{trace['request_id']}.json", mime="application/json",
+                               key=f"dl_trace_{idx}")
+    elif meta.get("steps"):
+        with st.expander(f"Tool trace ({len(meta['steps'])} steps)"):
             st.dataframe(meta["steps"], use_container_width=True)
 
 
-tab_chat, tab_dash, tab_data = st.tabs(["💬 Coach", "📊 Dashboard", "🧾 Records and audit"])
+tab_chat, tab_dash, tab_data = st.tabs(["💬 Coach", "📊 Dashboard", "🧾 Records, privacy, audit"])
 
 with tab_chat:
     chip_text = None
@@ -236,9 +254,15 @@ with tab_chat:
                         user_meta = {"stt_model": stt_model, "stt_s": round(time.time() - t0, 1)}
                     except Exception as e:  # noqa: BLE001
                         st.error(f"Transcription failed: {str(e)[:120]}")
+        found = {}
+        if user_text and privacy_on:
+            user_text, found = privacy.redact(user_text, privacy.name_tokens(store["patient"]["name"]))
+            if found:
+                user_meta["redacted"] = found
+                gr.audit(store, "phi_masked_input", found=privacy.fmt(found))
         if user_text:
             with st.spinner("Thinking..."):
-                reply, meta = agent.respond(client, api_key, ss.messages, user_text, store, model, mode, ss)
+                reply, meta = agent.respond(client, api_key, ss.messages, user_text, store, model, mode, ss, found)
             ss.messages += [
                 {"role": "user", "content": user_text, "meta": user_meta},
                 {"role": "assistant", "content": reply, "meta": meta},
@@ -248,10 +272,10 @@ with tab_chat:
 
     left, right = st.columns([3, 2])
     with left:
-        for m in ss.messages:
+        for i, m in enumerate(ss.messages):
             with st.chat_message(m["role"]):
                 st.write(m["content"])
-                show_meta(m)
+                show_meta(m, i)
         if ss.tts_bytes and speak:
             st.audio(ss.tts_bytes, format="audio/mp3", autoplay=ss.autoplay)
             st.caption(f"🔊 Voice: {ss.tts_label}")
@@ -376,6 +400,27 @@ with tab_data:
         st.dataframe(records[::-1], use_container_width=True)
     else:
         st.caption("No records yet.")
+
+    st.subheader("🔒 Privacy shield playground")
+    st.caption("Type text with fake identifiers to see what the shield masks before a model would see it.")
+    sample = st.text_area(
+        "Try it", height=90,
+        value="Hi, my name is Rohan Patil. Call me on 9876543210 or rohan@example.com. "
+              "Dr. Mehta saw me on 12/03/2026, MRN 4455667. BP was 128/82.",
+    )
+    masked, found = privacy.redact(sample, privacy.name_tokens(store["patient"]["name"]))
+    st.code(masked, language="text")
+    st.caption("Masked: " + (privacy.fmt(found) if found else "nothing found") + ". Clinical values like 128/82 are kept.")
+    with st.expander("What this shield does and does not do"):
+        st.markdown(
+            "- **Input shield:** masks identifiers in your text before any model sees it.\n"
+            "- **Pseudonymization:** the patient's name is `[PATIENT]` inside tools and prompts, restored only in the text shown to you.\n"
+            "- **Output DLP:** masks phone, email and ID numbers if a model emits them.\n"
+            "- **Every ADK agent** runs the same callbacks, and each masking event is written to the audit log.\n"
+            "- **Limits:** regex rules miss things. Voice audio is sent to the transcription model before any text exists to redact. "
+            "Free Gemini API data may be used by Google. This is a pattern demo, not a HIPAA control."
+        )
+
     with st.expander("Audit log"):
         st.dataframe(store["audit"][::-1], use_container_width=True)
     if adk_on:

@@ -7,7 +7,8 @@
    |-- vitals_agent      (propose_log_blood_pressure, propose_log_glucose, propose_log_weight)
    `-- lifestyle_agent   (propose_log_sleep, propose_log_workout)
 
-Specialists are exposed to the coordinator as AgentTools. The ADK session keeps
+Specialists are exposed to the coordinator as AgentTools. Every agent carries the same ADK
+callbacks (callbacks.py) for end-to-end tracing and the privacy shield. The ADK session keeps
 conversation memory for the whole Streamlit session.
 """
 import asyncio
@@ -22,7 +23,10 @@ from google.adk.sessions import InMemorySessionService
 from google.adk.tools.agent_tool import AgentTool
 from google.genai import types
 
+import callbacks as CB
+import privacy
 import tools as T
+import tracing
 
 APP = "voice_health_coach"
 AGENTS = [
@@ -37,6 +41,7 @@ AGENT_NAMES = [a for a, _ in AGENTS]
 
 COACH_INSTRUCTION = """You are the coordinator of a demo health coach for a SYNTHETIC patient.
 Your reply is spoken aloud: 1-3 short sentences, plain text, no markdown, no lists.
+The patient's name appears as [PATIENT] for privacy. Keep that token exactly as written.
 Delegate: nutrition_agent for food ideas and meal logging, medication_agent for medication logging,
 wellbeing_agent for mood and stress, vitals_agent for blood pressure, glucose and weight,
 lifestyle_agent for sleep and workouts. Use get_saved_records when asked what was saved or logged
@@ -59,31 +64,32 @@ def _run_sync(coro, timeout=90):
     return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
 
 
-def _specialist(name, description, role, tool_list, model):
-    return Agent(
-        name=name, model=model, description=description,
-        instruction=f"You are the {role} specialist for a synthetic patient." + SPECIALIST_SUFFIX,
-        tools=tool_list,
-    )
-
-
 def build_agents(state: dict, model: str):
-    f = T.make_tools(state)
-    nutrition = _specialist(
+    f = privacy.with_privacy(state, T.make_tools(state))
+    cb = CB.make_callbacks(state)
+
+    def specialist(name, description, role, tool_list):
+        return Agent(
+            name=name, model=model, description=description,
+            instruction=f"You are the {role} specialist for a synthetic patient." + SPECIALIST_SUFFIX,
+            tools=tool_list, **cb,
+        )
+
+    nutrition = specialist(
         "nutrition_agent", "Suggests safe foods and prepares meal log entries.", "nutrition",
-        [f["suggest_foods"], f["propose_log_meal"]], model)
-    medication = _specialist(
+        [f["suggest_foods"], f["propose_log_meal"]])
+    medication = specialist(
         "medication_agent", "Prepares medication adherence log entries.", "medication",
-        [f["get_patient_summary"], f["propose_log_medication"]], model)
-    wellbeing = _specialist(
+        [f["get_patient_summary"], f["propose_log_medication"]])
+    wellbeing = specialist(
         "wellbeing_agent", "Prepares mood and stress log entries.", "mood and stress",
-        [f["propose_log_wellbeing"], f["propose_log_stress"]], model)
-    vitals = _specialist(
+        [f["propose_log_wellbeing"], f["propose_log_stress"]])
+    vitals = specialist(
         "vitals_agent", "Prepares blood pressure, glucose and weight entries and flags unsafe values.", "vitals",
-        [f["propose_log_blood_pressure"], f["propose_log_glucose"], f["propose_log_weight"]], model)
-    lifestyle = _specialist(
+        [f["propose_log_blood_pressure"], f["propose_log_glucose"], f["propose_log_weight"]])
+    lifestyle = specialist(
         "lifestyle_agent", "Prepares sleep and workout log entries.", "sleep and exercise",
-        [f["propose_log_sleep"], f["propose_log_workout"]], model)
+        [f["propose_log_sleep"], f["propose_log_workout"]])
     return Agent(
         name="coach", model=model,
         description="Health coach coordinator.",
@@ -93,6 +99,7 @@ def build_agents(state: dict, model: str):
             AgentTool(agent=nutrition), AgentTool(agent=medication), AgentTool(agent=wellbeing),
             AgentTool(agent=vitals), AgentTool(agent=lifestyle),
         ],
+        **cb,
     )
 
 
@@ -106,7 +113,10 @@ class AdkEngine:
         self.session_id = uuid.uuid4().hex
         self._ready = False
 
-    async def _run(self, text: str):
+    async def _run(self, text: str, pre: list):
+        trace = tracing.start()
+        for kind, name, detail, dur in pre:
+            trace.add(kind, name, detail, dur)
         if not self._ready:
             res = self.service.create_session(
                 app_name=APP, user_id=self.user_id, session_id=self.session_id
@@ -115,26 +125,20 @@ class AdkEngine:
                 await res
             self._ready = True
         msg = types.Content(role="user", parts=[types.Part(text=text)])
-        steps, final = [], ""
+        final = ""
         async for ev in self.runner.run_async(
             user_id=self.user_id, session_id=self.session_id, new_message=msg
         ):
-            for fc in ev.get_function_calls() or []:
-                steps.append({"agent": ev.author, "step": "tool call",
-                              "detail": f"{fc.name}({dict(fc.args or {})})"[:200]})
-            for fr in ev.get_function_responses() or []:
-                steps.append({"agent": ev.author, "step": "tool result",
-                              "detail": f"{fr.name}: {str(fr.response)[:160]}"})
             if ev.is_final_response() and ev.content and ev.content.parts:
                 t = "".join(p.text or "" for p in ev.content.parts if getattr(p, "text", None))
                 if t.strip():
                     final = t.strip()
         if not final:
             raise ValueError("ADK returned no final text")
-        return final, steps
+        return final, trace.to_dict()
 
-    def run(self, text: str):
-        return _run_sync(self._run(text))
+    def run(self, text: str, pre: list = ()):
+        return _run_sync(self._run(text, list(pre)))
 
 
 def get_engine(holder, state: dict, model: str, api_key: str) -> AdkEngine:

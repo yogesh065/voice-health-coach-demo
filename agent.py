@@ -5,6 +5,7 @@ from google import genai
 from google.genai import types
 
 import guardrails as gr
+import privacy
 import tools as T
 
 # gemini-2.5-* was shut down on 2026-12-01. These are free-tier models, tried in order.
@@ -23,6 +24,7 @@ RETRYABLE = (
 
 SYSTEM = """You are a friendly demo health coach for a SYNTHETIC patient. Replies are spoken aloud,
 so keep them to 1-3 short sentences, plain text, no markdown, no lists.
+The patient's name appears as [PATIENT] for privacy. Keep that token exactly as written.
 Rules:
 - Use tools for patient facts, saved records, food suggestions and logging. Never invent data.
 - To log a meal, medication, mood, stress, sleep, weight, blood pressure, glucose or workout, call the
@@ -65,7 +67,7 @@ def _chain(model: str) -> list:
 
 
 def transcribe(client, audio_bytes: bytes):
-    """Return (transcript, model_used)."""
+    """Return (transcript, model_used). Note: raw audio is sent to the model before any redaction."""
     resp, used = _generate(
         client,
         STT_MODELS,
@@ -103,20 +105,29 @@ def _single_agent(client, messages, user_text, state, model):
             role = "user" if m["role"] == "user" else "model"
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=m["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
+    tool_list = list(privacy.with_privacy(state, T.make_tools(state)).values())
     resp, used = _generate(
         client,
         _chain(model),
         contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM, tools=list(T.make_tools(state).values()), temperature=0.4
-        ),
+        config=types.GenerateContentConfig(system_instruction=SYSTEM, tools=tool_list, temperature=0.4),
     )
     text = (resp.text or "").strip() or "Sorry, I didn't catch that. Could you say it again?"
     return text, used, _steps_from(resp)
 
 
-def respond(client, api_key, messages, user_text, state, model, mode, holder):
-    """Return (reply_text, meta). meta describes engine, model, agents and tool trace."""
+def _finalize(text: str, state: dict) -> str:
+    """Output guardrails: unsafe dose advice filter, PII output DLP, then restore the patient's name."""
+    text = gr.scrub_output(text)
+    if state.get("privacy_on", True):
+        text, found = privacy.scan_output(text)
+        if found:
+            gr.audit(state, "phi_masked_in_output", found=privacy.fmt(found))
+    return privacy.restore(text, state["patient"]["name"])
+
+
+def respond(client, api_key, messages, user_text, state, model, mode, holder, input_findings=None):
+    """Return (reply_text, meta). meta describes engine, model, agents and the end-to-end trace."""
     t0 = time.time()
     if gr.is_emergency(user_text):
         gr.audit(state, "emergency_screen", text=user_text[:60])
@@ -127,13 +138,17 @@ def respond(client, api_key, messages, user_text, state, model, mode, holder):
         try:
             import adk_engine
 
+            pre = []
+            if input_findings:
+                pre.append(("privacy", "input shield", "masked before model: " + privacy.fmt(input_findings), 0))
+            pre.append(("guardrail", "emergency screen", "no emergency phrase", 0))
             eng = adk_engine.get_engine(holder, state, model, api_key)
-            text, steps = eng.run(user_text)
-            called = [s["detail"].split("(")[0] for s in steps if s["step"] == "tool call"]
+            text, trace = eng.run(user_text, pre)
+            called = [s["name"] for s in trace["spans"] if s["kind"] == "tool"]
             agents = ["coach"] + [n for n in adk_engine.AGENT_NAMES[1:] if n in called]
             meta = {"engine": "Google ADK multi-agent", "model": model, "agents": agents,
-                    "steps": steps, "latency": round(time.time() - t0, 1)}
-            return gr.scrub_output(text), meta
+                    "steps": [], "trace": trace, "latency": round(time.time() - t0, 1)}
+            return _finalize(text, state), meta
         except Exception as e:  # noqa: BLE001
             gr.audit(state, "adk_failed", error=str(e)[:200])
             note = " (ADK unavailable, fell back)"
@@ -145,4 +160,4 @@ def respond(client, api_key, messages, user_text, state, model, mode, holder):
                 {"engine": "error", "model": "none", "agents": [], "steps": [], "latency": round(time.time() - t0, 1)})
     meta = {"engine": "Single agent + function calling" + note, "model": used, "agents": ["single agent"],
             "steps": steps, "latency": round(time.time() - t0, 1)}
-    return gr.scrub_output(text), meta
+    return _finalize(text, state), meta
