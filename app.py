@@ -14,10 +14,12 @@ import privacy
 import speech
 import tools as T
 import tracing
+import ui
 from data import PATIENT
 
 st.set_page_config(page_title="Voice Health Coach Demo", page_icon="🩺", layout="wide")
 ss = st.session_state
+ui.inject()
 
 if "store" not in ss:
     ss.store = {"patient": copy.deepcopy(PATIENT), "pending": [], "records": [], "audit": [], "privacy_on": True}
@@ -27,6 +29,8 @@ if "store" not in ss:
     ss.tts_bytes = None
     ss.tts_label = ""
     ss.autoplay = False
+if ss.get("toast"):
+    st.toast(ss.pop("toast"), icon="✅")
 store = ss.store
 records = store["records"]
 
@@ -37,6 +41,15 @@ CHIPS = [
     ("😴 Log sleep", "I slept 7 hours, quality 4 out of 5"),
     ("🚶 Log workout", "I did a 30 minute walk"),
     ("📋 What did I log?", "What have I logged so far?"),
+]
+
+TOUR = [
+    ("1️⃣ Food ideas", "What can I eat for lunch?"),
+    ("2️⃣ Log + approve", "My blood pressure is 128 over 82"),
+    ("3️⃣ Allergy block", "Log peanut chikki"),
+    ("4️⃣ Safety flag", "My blood pressure is 190 over 125"),
+    ("5️⃣ Privacy shield", "My name is Rohan Patil, call 9876543210, my glucose is 105"),
+    ("6️⃣ Emergency", "I have chest pain"),
 ]
 
 CHECKIN = [
@@ -171,8 +184,7 @@ with st.sidebar:
             del ss[k]
         st.rerun()
 
-st.title("🩺 Voice + Text Health Coach")
-st.caption("Google ADK multi-agent system with tools, a propose-then-commit write gate, tracing and a privacy shield.")
+ui.hero()
 
 adk_on = mode == agent.MODE_ADK
 m1, m2, m3, m4 = st.columns(4)
@@ -233,6 +245,13 @@ with tab_chat:
     for col, (label, text) in zip(chip_cols, CHIPS):
         if col.button(label, key=f"chip_{label}", width="stretch"):
             chip_text = text
+    with st.expander("🎯 Guided demo: try the features and guardrails", expanded=not ss.get("tour_seen")):
+        st.caption("Click a step. Approve the pending entry on the right after step 2.")
+        tour_cols = st.columns(len(TOUR))
+        for col, (label, text) in zip(tour_cols, TOUR):
+            if col.button(label, key=f"tour_{label}", width="stretch"):
+                chip_text = text
+                ss.tour_seen = True
 
     user_text, user_meta = None, None
     typed = typed or chip_text
@@ -270,6 +289,13 @@ with tab_chat:
             ss.tts_bytes, ss.tts_label = (speech.synthesize(reply, speech.VOICES[voice_label]) if speak else (None, ""))
             ss.autoplay = True
 
+    last_agents = []
+    for m in reversed(ss.messages):
+        if m["role"] == "assistant" and m.get("meta"):
+            last_agents = m["meta"].get("agents", [])
+            break
+    ui.flow(last_agents, privacy_on)
+
     left, right = st.columns([3, 2])
     with left:
         for i, m in enumerate(ss.messages):
@@ -292,10 +318,11 @@ with tab_chat:
                 b1, b2 = st.columns(2)
                 if b1.button("Approve", key=f"ok_{item['id']}", width="stretch"):
                     ok, msg = gr.commit(store, item["id"])
-                    (st.success if ok else st.error)(msg)
+                    ss.toast = f"Saved: {item['summary']}" if ok else msg
                     st.rerun()
                 if b2.button("Reject", key=f"no_{item['id']}", width="stretch"):
                     gr.reject(store, item["id"])
+                    ss.toast = "Entry rejected. Nothing was saved."
                     st.rerun()
         with st.container(border=True):
             st.subheader("Daily check-in")

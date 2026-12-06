@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice + Text Health Coach | Yogesh Mane</title>
+<meta name="description" content="Multi-agent voice and text health coach built with Google ADK, Gemini, Streamlit. Propose-then-commit writes, guardrails, tracing and a privacy shield. Dummy data only.">
+<style>
+:root{--bg:#0B1020;--card:#141B34;--line:#252d52;--text:#E8ECF8;--muted:#9aa5cf;--a:#7C5CFF;--b:#22D3EE}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
+a{color:#a5f3fc;text-decoration:none}
+.wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0}
+nav .logo{font-weight:800}
+nav a{margin-left:18px;color:var(--muted);font-size:.95rem}
+.hero{padding:56px 0 40px;text-align:center}
+.hero h1{font-size:clamp(2rem,5vw,3.4rem);line-height:1.1;margin:0 0 14px;background:linear-gradient(90deg,#fff,#a5b4fc,#67e8f9);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p{max-width:720px;margin:0 auto 24px;color:#c7d2fe;font-size:1.1rem}
+.btn{display:inline-block;padding:12px 22px;border-radius:12px;font-weight:700;margin:6px;border:1px solid var(--line)}
+.btn.primary{background:linear-gradient(135deg,var(--a),var(--b));color:#fff;border:0}
+.chips{margin-top:18px}
+.chip{display:inline-block;padding:4px 12px;margin:4px;border-radius:999px;font-size:.82rem;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);color:#e0e7ff}
+section{padding:40px 0}
+h2{font-size:1.7rem;margin:0 0 6px}
+.sub{color:var(--muted);margin:0 0 22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;transition:transform .2s,border-color .2s}
+.card:hover{transform:translateY(-3px);border-color:var(--a)}
+.card h3{margin:0 0 6px;font-size:1.05rem}
+.card p{margin:0;color:var(--muted);font-size:.93rem}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+.node{padding:8px 13px;border-radius:12px;background:#0f1530;border:1px solid #2a3358;color:#c3cbea;font-size:.9rem}
+.node.hot{background:linear-gradient(135deg,var(--a),var(--b));color:#fff;border:0}
+.arrow{color:#586089}
+.group{display:inline-flex;flex-wrap:wrap;gap:6px;padding:8px;border:1px dashed #2a3358;border-radius:14px}
+pre{background:#0a0f22;border:1px solid var(--line);border-radius:14px;padding:16px;overflow:auto;color:#c7d2fe;font-size:.85rem}
+.note{background:#1c1633;border:1px solid #3b2b6b;border-radius:14px;padding:14px 18px;color:#d8ccff;font-size:.93rem}
+footer{padding:34px 0 50px;color:var(--muted);text-align:center;border-top:1px solid var(--line);margin-top:30px;font-size:.9rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav><span class="logo">🩺 Health Coach</span><span><a href="#features">Features</a><a href="#how">How it works</a><a href="#safety">Safety</a><a href="https://github.com/yogesh065/voice-health-coach-demo">GitHub</a></span></nav>
+
+<header class="hero">
+<h1>Talk to a multi-agent health coach</h1>
+<p>Voice or text. Six Google ADK agents with twelve tools. Agents can only <b>propose</b> changes, and nothing is saved until you approve it. Built with free tools and dummy data.</p>
+<a id="demo" class="btn primary" href="https://github.com/yogesh065/voice-health-coach-demo#deploy-free-on-streamlit-community-cloud">Deploy it free</a>
+<a class="btn" href="https://github.com/yogesh065/voice-health-coach-demo">View source</a>
+<div class="chips"><span class="chip">Google ADK</span><span class="chip">Gemini free tier</span><span class="chip">Streamlit</span><span class="chip">edge-tts</span><span class="chip">Voice + text</span><span class="chip">Tracing</span><span class="chip">Privacy shield</span></div>
+</header>
+
+<section id="features">
+<h2>What it does</h2><p class="sub">A portfolio demo of patterns used in production health AI.</p>
+<div class="grid">
+<div class="card"><h3>🎙️ Voice and text</h3><p>Talk through the mic in the chat bar or type. Replies are spoken back with free text-to-speech.</p></div>
+<div class="card"><h3>🧭 Six ADK agents</h3><p>A coach coordinator delegates to nutrition, medication, wellbeing, vitals and lifestyle specialists.</p></div>
+<div class="card"><h3>✅ Propose, then commit</h3><p>Agents prepare entries. A write happens only after you press Approve, and it is checked again then.</p></div>
+<div class="card"><h3>🛡️ Guardrails</h3><p>Emergency screen, allergy and diet blocks, plausible-range checks, and safety flags for risky readings.</p></div>
+<div class="card"><h3>🔍 End-to-end tracing</h3><p>Every request becomes a nested trace with timings and token counts, downloadable as JSON.</p></div>
+<div class="card"><h3>🔒 Privacy shield</h3><p>Identifiers are masked before any model sees them, and model output is checked before you do.</p></div>
+</div>
+</section>
+
+<section id="how">
+<h2>How a request flows</h2><p class="sub">One request, start to finish.</p>
+<div class="flow">
+<span class="node">🎙️ You</span><span class="arrow">➜</span>
+<span class="node">🔒 Privacy shield</span><span class="arrow">➜</span>
+<span class="node">🚨 Emergency screen</span><span class="arrow">➜</span>
+<span class="node hot">🧭 coach</span><span class="arrow">➜</span>
+<span class="group"><span class="node">🥗 nutrition</span><span class="node">💊 medication</span><span class="node">🧘 wellbeing</span><span class="node">📈 vitals</span><span class="node">😴 lifestyle</span></span><span class="arrow">➜</span>
+<span class="node">✅ Approve gate</span><span class="arrow">➜</span>
+<span class="node">💬 Reply</span>
+</div>
+<p class="sub" style="margin-top:18px">Example trace for "My blood pressure is 128 over 82" (illustrative):</p>
+<pre>request a1b2c3d4   total 4120 ms   spans 9
+guardrail: emergency screen      |                    |     0 ms  no emergency phrase
+agent: coach                     |████████████████████|  4120 ms
+  llm: gemini-3.8-flash          |████                |   780 ms  calls vitals_agent
+  tool: vitals_agent             |  ████████████████  |  3100 ms
+    agent: vitals_agent          |  ███████████████   |  3050 ms
+      tool: propose_log_blood_pressure |      ██      |   12 ms  -> awaiting_user_approval</pre>
+</section>
+
+<section id="safety">
+<h2>Safety and privacy</h2><p class="sub">Honest about what this is.</p>
+<div class="note">All data is synthetic. The privacy shield shows the pattern (mask before the model, pseudonymize, check output, audit) but is <b>not HIPAA compliant</b>. Voice audio reaches the transcription model before any text can be masked, and free-tier Gemini data may be used by Google. Not medical advice.</div>
+</section>
+
+<footer>
+Built by Yogesh Mane · <a href="https://www.linkedin.com/in/yogesh-mane-69a47b247">LinkedIn</a> · <a href="https://github.com/yogesh065/voice-health-coach-demo">GitHub</a>
+</footer>
+</div>
+<script>
+// After deploying on Streamlit Community Cloud, paste your app URL here to turn the button into a live demo link.
+const APP_URL = "";
+if (APP_URL) { const b = document.getElementById("demo"); b.href = APP_URL; b.textContent = "Launch live demo"; }
+</script>
+</body>
+</html>
