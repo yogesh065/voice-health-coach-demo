@@ -1,4 +1,4 @@
-"""Visual layer: CSS theme, hero banner and the live agent-flow diagram."""
+"""Visual layer: CSS theme, hero banner, live agent-flow diagram and small HTML helpers."""
 import streamlit as st
 
 GITHUB = "https://github.com/yogesh065/voice-health-coach-demo"
@@ -6,13 +6,13 @@ LINKEDIN = "https://www.linkedin.com/in/yogesh-mane-69a47b247"
 
 CSS = """<style>
 .block-container {padding-top: 1.1rem; max-width: 1320px;}
-.hero {border-radius: 20px; padding: 26px 32px; margin-bottom: 14px;
+.hero {border-radius: 20px; padding: 24px 30px; margin-bottom: 12px;
   background: linear-gradient(135deg, #1b1f4b 0%, #2a1f63 45%, #0f3d57 100%);
   border: 1px solid rgba(255,255,255,.09); box-shadow: 0 10px 40px rgba(0,0,0,.35);}
-.hero h1 {font-size: 2.05rem; margin: 0 0 6px 0; padding: 0; line-height: 1.15;
+.hero h1 {font-size: 2.0rem; margin: 0 0 6px 0; padding: 0; line-height: 1.15;
   background: linear-gradient(90deg, #ffffff, #a5b4fc, #67e8f9);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;}
-.hero p {color: #c7d2fe; margin: 0 0 14px 0; font-size: 1.0rem;}
+.hero p {color: #c7d2fe; margin: 0 0 12px 0; font-size: 1.0rem;}
 .hero a {color: #a5f3fc; text-decoration: none; font-weight: 600; margin-right: 16px;}
 .badge {display: inline-block; padding: 4px 11px; margin: 0 6px 6px 0; border-radius: 999px;
   font-size: .78rem; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.15); color: #e0e7ff;}
@@ -27,8 +27,17 @@ CSS = """<style>
   box-shadow: 0 0 18px rgba(124,92,255,.65); animation: pulse 1.8s ease-in-out infinite;}
 .group {display: inline-flex; flex-wrap: wrap; gap: 6px; padding: 6px; border: 1px dashed #2a3358; border-radius: 14px;}
 .arrow {color: #586089;}
+.banner {border-radius: 14px; padding: 10px 14px; margin: 10px 0 6px 0; font-weight: 600;
+  background: linear-gradient(135deg, rgba(124,92,255,.24), rgba(34,211,238,.16));
+  border: 1px solid rgba(124,92,255,.55);}
+.insight {padding: 8px 12px; border-radius: 12px; margin: 6px 0; border: 1px solid #252d52;
+  background: rgba(20,27,52,.6); font-size: .92rem;}
+.insight.warn {border-color: #a8742a; background: rgba(168,116,42,.14);}
+.insight.good {border-color: #1f6f5b; background: rgba(31,111,91,.14);}
+.streak {font-size: 1.05rem; font-weight: 700;}
 @keyframes pulse {0%,100% {transform: scale(1);} 50% {transform: scale(1.05);}}
 @media (prefers-reduced-motion: reduce) {.node.on {animation: none;}}
+@media (max-width: 640px) {.hero {padding: 16px;} .hero h1 {font-size: 1.4rem;} .node {font-size: .74rem; padding: 5px 8px;}}
 [data-testid="stChatMessage"] {border-radius: 16px; border: 1px solid rgba(255,255,255,.07);
   background: rgba(255,255,255,.03); padding: 12px 16px;}
 [data-testid="stMetric"] {padding: 2px 4px;}
@@ -42,18 +51,25 @@ def inject():
 
 
 def hero():
-    badges = ["Google ADK", "6 agents", "12 tools", "Voice + text", "Propose-then-commit",
-              "Guardrails", "End-to-end tracing", "Privacy shield", "Free tier"]
+    badges = ["Google ADK", "6 agents", "Agent skills", "Voice + text", "Propose-then-commit",
+              "Guardrails", "Tracing", "Privacy shield", "10-day memory", "Free tier"]
     b = "".join(f'<span class="badge">{x}</span>' for x in badges)
     html = (
         '<div class="hero"><h1>🩺 Voice + Text Health Coach</h1>'
-        '<p>A multi-agent health coach you can talk to or type to. Agents can only propose changes: '
-        'nothing is saved until you approve it. Dummy data only.</p>'
+        '<p>Talk or type. Agents only propose changes, and nothing is saved until you approve it. Dummy data only.</p>'
         f'{b}<div style="margin-top:6px">'
         f'<a href="{GITHUB}" target="_blank">GitHub repo</a>'
         f'<a href="{LINKEDIN}" target="_blank">LinkedIn</a></div></div>'
     )
     st.markdown(html, unsafe_allow_html=True)
+
+
+def banner(text: str):
+    st.markdown(f'<div class="banner">{text}</div>', unsafe_allow_html=True)
+
+
+def insight(icon: str, text: str, level: str = "info"):
+    st.markdown(f'<div class="insight {level}">{icon} {text}</div>', unsafe_allow_html=True)
 
 
 def flow(active=None, privacy_on=True):

@@ -11,9 +11,11 @@ import streamlit as st
 
 import agent
 import guardrails as gr
+import insights as INS
 import memory
 import memory_tools
 import privacy
+import report
 import skills_catalog as SK
 import speech
 import tools as T
@@ -41,12 +43,11 @@ records = store["records"]
 TODAY = dt.date.today().isoformat()
 
 CHIPS = [
-    ("🍳 Breakfast ideas", "What can I eat for breakfast?"),
+    ("🍳 Food ideas", "What can I eat for breakfast?"),
     ("💓 Log BP", "My blood pressure is 128 over 82"),
     ("🩸 Log glucose", "My fasting glucose is 110"),
     ("😴 Log sleep", "I slept 7 hours, quality 4 out of 5"),
     ("🚶 Log workout", "I did a 30 minute walk"),
-    ("📋 What did I log?", "What have I logged so far?"),
 ]
 
 TOUR = [
@@ -58,6 +59,7 @@ TOUR = [
     ("6️⃣ Emergency", "I have chest pain"),
     ("7️⃣ Skill: meaning", "Is a blood pressure of 135 over 85 okay?"),
     ("8️⃣ Skill: trend", "How has my blood pressure been this week?"),
+    ("9️⃣ Daily recap", "Give me a recap of my day"),
 ]
 
 CHECKIN = [
@@ -181,65 +183,91 @@ def trend(kind: str, cols: list):
     return df
 
 
+if hasattr(st, "dialog"):
+    @st.dialog("👋 Welcome to the Voice Health Coach")
+    def welcome():
+        st.markdown(
+            "**Three quick steps**\n\n"
+            "1. **Add your free Gemini key** in the sidebar (skip if the app already has one).\n"
+            "2. **Talk or type.** Tap the mic in the chat bar, or use a quick action. "
+            "The coach only *prepares* entries, and you press **Approve** to save them.\n"
+            "3. **Explore the tabs:** Dashboard for trends and insights, Skills and memory for how the agents work."
+        )
+        st.caption("Everything here is dummy data. Not medical advice.")
+        c1, c2 = st.columns(2)
+        if c1.button("Start", width="stretch"):
+            st.rerun()
+        if c2.button("Load sample week and start", width="stretch"):
+            load_sample_week()
+            st.rerun()
+
+    if not ss.get("welcomed"):
+        ss.welcomed = True
+        welcome()
+
 with st.sidebar:
-    st.header("Settings")
+    st.header("🩺 Coach settings")
     api_key = secret("GEMINI_API_KEY") or st.text_input(
         "Gemini API key", type="password", help="Free key from aistudio.google.com"
     )
-    mode = st.radio("Engine", [agent.MODE_ADK, agent.MODE_SINGLE])
-    model = st.selectbox("Reply model", agent.MODELS, index=0)
-    speak = st.toggle("Speak replies", value=True)
-    voice_label = st.selectbox("Voice", list(speech.VOICES))
-    privacy_on = st.toggle("🔒 Privacy shield", value=True,
-                           help="Masks identifiers before the model sees them and checks model output.")
+    if api_key:
+        st.caption("✅ API key ready")
+    with st.expander("⚙️ Engine and model"):
+        mode = st.radio("Engine", [agent.MODE_ADK, agent.MODE_SINGLE])
+        model = st.selectbox("Reply model", agent.MODELS, index=0)
+        st.caption("ADK mode uses 6 agents and skills. Single-agent mode is faster and uses less free quota.")
+    with st.expander("🔊 Voice"):
+        speak = st.toggle("Speak replies", value=True)
+        voice_label = st.selectbox("Voice", list(speech.VOICES))
+        st.caption("Transcription uses the lightest free model available (shown under each voice message).")
+    with st.expander("🔒 Privacy"):
+        privacy_on = st.toggle("Privacy shield", value=True,
+                               help="Masks identifiers before the model sees them and checks model output.")
+        st.caption("See the playground in the Records tab.")
     store["privacy_on"] = privacy_on
-    st.caption("Transcription uses the lightest free model available (shown under each voice message).")
-    st.divider()
-    st.subheader("🧠 10-day memory")
-    mem_on = st.toggle("Remember me for 10 days", value=False,
-                       help="Saves approved records under your private profile code and reloads them next time.")
-    if mem_on:
-        code = st.text_input("Profile code", type="password", help="Any private phrase. Same code = same memory.")
-        if code:
-            pid = memory.profile_id(code)
-            if ss.get("mem_profile") != pid:
-                try:
-                    added = sync_memory(pid)
-                    ss.mem_profile = pid
-                    st.success(f"Memory on. Restored {added} records from the last 10 days.")
-                except Exception as e:  # noqa: BLE001
-                    ss.mem_profile = None
-                    st.error(f"Memory unavailable: {str(e)[:80]}")
+    with st.expander("🧠 10-day memory", expanded=bool(ss.get("mem_profile"))):
+        mem_on = st.toggle("Remember me for 10 days", value=False,
+                           help="Saves approved records under your private profile code and reloads them next time.")
+        if mem_on:
+            code = st.text_input("Profile code", type="password", help="Any private phrase. Same code = same memory.")
+            if code:
+                pid = memory.profile_id(code)
+                if ss.get("mem_profile") != pid:
+                    try:
+                        added = sync_memory(pid)
+                        ss.mem_profile = pid
+                        st.success(f"Memory on. Restored {added} records from the last 10 days.")
+                    except Exception as e:  # noqa: BLE001
+                        ss.mem_profile = None
+                        st.error(f"Memory unavailable: {str(e)[:80]}")
+            else:
+                ss.mem_profile = None
+                st.caption("Enter a profile code to switch memory on.")
         else:
             ss.mem_profile = None
-            st.caption("Enter a profile code to switch memory on.")
-    else:
-        ss.mem_profile = None
-    st.caption("Dummy data only. On Streamlit Cloud the disk resets when the app restarts.")
-    st.divider()
+        st.caption("Dummy data only. On Streamlit Cloud the disk resets when the app restarts.")
     p = store["patient"]
-    st.subheader("Synthetic patient")
-    st.write(f"**{p['name']}**, {p['age']}")
-    st.caption("Conditions: " + ", ".join(p["conditions"]))
-    st.caption("Allergies: " + ", ".join(p["allergies"]))
-    st.caption("Diet: " + p["diet"])
-    st.caption("Meds: " + "; ".join(f"{m['name']} ({m['schedule']})" for m in p["medications"]))
-    st.divider()
-    st.subheader("Demo data and export")
-    if st.button("Load sample week (dummy data)", width="stretch"):
-        st.success(f"Added {load_sample_week()} sample records.")
-        st.rerun()
-    st.download_button(
-        "Download records (JSON)", json.dumps(store["records"], indent=2),
-        file_name="health_coach_records.json", mime="application/json", width="stretch",
-    )
-    up = st.file_uploader("Restore records (JSON)", type="json")
-    if up is not None:
-        raw = up.getvalue()
-        h = hashlib.md5(raw).hexdigest()
-        if ss.last_import != h:
-            ss.last_import = h
-            st.success(f"Restored {import_records(raw)} records.")
+    with st.expander("👤 Synthetic patient"):
+        st.write(f"**{p['name']}**, {p['age']}")
+        st.caption("Conditions: " + ", ".join(p["conditions"]))
+        st.caption("Allergies: " + ", ".join(p["allergies"]))
+        st.caption("Diet: " + p["diet"])
+        st.caption("Meds: " + "; ".join(f"{m['name']} ({m['schedule']})" for m in p["medications"]))
+    with st.expander("🧪 Demo data and export"):
+        if st.button("Load sample week (dummy data)", width="stretch"):
+            st.success(f"Added {load_sample_week()} sample records.")
+            st.rerun()
+        st.download_button(
+            "Download records (JSON)", json.dumps(store["records"], indent=2),
+            file_name="health_coach_records.json", mime="application/json", width="stretch",
+        )
+        up = st.file_uploader("Restore records (JSON)", type="json")
+        if up is not None:
+            raw = up.getvalue()
+            h = hashlib.md5(raw).hexdigest()
+            if ss.last_import != h:
+                ss.last_import = h
+                st.success(f"Restored {import_records(raw)} records.")
     st.warning("Demo with dummy data. Not medical advice and not HIPAA compliant.")
     if st.button("Reset demo", width="stretch"):
         for k in list(ss.keys()):
@@ -247,15 +275,15 @@ with st.sidebar:
         st.rerun()
 
 ui.hero()
-st.markdown('<span class="badge">📚 6 agent skills</span><span class="badge">🧠 10-day memory</span>'
-            '<span class="badge">🛠️ 13 tools</span>', unsafe_allow_html=True)
 
 adk_on = mode == agent.MODE_ADK
+streak_n, logged_today = INS.streak(records)
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Agents", agent.N_AGENTS if adk_on else 1)
-m2.metric("Tools / skills", f"{len(memory_tools.extend(store, T.make_tools(store)))} / {len(SK.SKILLS)}")
-m3.metric("Engine", "ADK" if adk_on else "Function calling")
-m4.metric("Saved records", len(records), help="Memory is on" if ss.get("mem_profile") else "Memory is off")
+m1.metric("Agents / skills", f"{agent.N_AGENTS if adk_on else 1} / {len(SK.SKILLS)}")
+m2.metric("Tools", len(memory_tools.extend(store, T.make_tools(store))))
+m3.metric("Saved records", len(records), help="Memory is on" if ss.get("mem_profile") else "Memory is off")
+m4.metric("Logging streak", f"{streak_n} day{'s' if streak_n != 1 else ''}" + (" 🔥" if streak_n >= 2 else ""),
+          help="Consecutive days with at least one saved record.")
 
 # Chat input is pinned to the bottom of the page. With accept_audio the mic sits inside the same bar.
 typed, audio = None, None
@@ -308,19 +336,32 @@ tab_chat, tab_dash, tab_skills, tab_data = st.tabs(
 
 with tab_chat:
     chip_text = None
-    chip_cols = st.columns(len(CHIPS))
+    chip_cols = st.columns(len(CHIPS) + 1)
     for col, (label, text) in zip(chip_cols, CHIPS):
         if col.button(label, key=f"chip_{label}", width="stretch"):
             chip_text = text
-    with st.expander("🎯 Guided demo: try the features, skills and guardrails", expanded=not ss.get("tour_seen")):
-        st.caption("Click a step. Approve the pending entry on the right after step 2. Steps 7 and 8 load skills (ADK mode). "
-                   "For step 8, load the sample week first.")
-        for row in (TOUR[:4], TOUR[4:]):
-            tour_cols = st.columns(len(row))
-            for col, (label, text) in zip(tour_cols, row):
-                if col.button(label, key=f"tour_{label}", width="stretch"):
+    with chip_cols[-1]:
+        with st.popover("🎯 Guided demo", width="stretch"):
+            st.caption("Click a step. Approve the entry after step 2. Steps 7 to 9 load skills (ADK mode). "
+                       "Load the sample week first for steps 8 and 9.")
+            for label, text in TOUR:
+                if st.button(label, key=f"tour_{label}", width="stretch"):
                     chip_text = text
-                    ss.tour_seen = True
+
+    if len(ss.messages) <= 1:
+        e1, e2, e3 = st.columns(3)
+        with e1:
+            with st.container(border=True):
+                st.markdown("**1. Say or type**")
+                st.caption("Tap the mic in the chat bar at the bottom, or use a quick action above.")
+        with e2:
+            with st.container(border=True):
+                st.markdown("**2. Review and approve**")
+                st.caption("The coach prepares an entry. Nothing is saved until you press Approve.")
+        with e3:
+            with st.container(border=True):
+                st.markdown("**3. See your progress**")
+                st.caption("The Dashboard shows trends, insights and a downloadable report.")
 
     user_text, user_meta = None, None
     typed = typed or chip_text
@@ -363,7 +404,9 @@ with tab_chat:
         if m["role"] == "assistant" and m.get("meta"):
             last_agents = m["meta"].get("agents", [])
             break
-    ui.flow(last_agents, privacy_on)
+    if last_agents:
+        with st.expander("🔍 How the last reply was made", expanded=False):
+            ui.flow(last_agents, privacy_on)
 
     left, right = st.columns([3, 2])
     with left:
@@ -376,30 +419,40 @@ with tab_chat:
             st.caption(f"🔊 Voice: {ss.tts_label}")
             ss.autoplay = False
 
+        pending = [x for x in store["pending"] if x["status"] == "pending"]
+        if pending:
+            ui.banner(f"✋ {len(pending)} entr{'y' if len(pending) == 1 else 'ies'} waiting for your approval")
+            for item in pending:
+                with st.container(border=True):
+                    (st.warning if "[FLAGGED]" in item["summary"] else st.info)(item["summary"])
+                    b1, b2 = st.columns(2)
+                    if b1.button("✅ Approve and save", key=f"ok_{item['id']}", width="stretch"):
+                        ok, msg = gr.commit(store, item["id"])
+                        if ok:
+                            persist(store["records"][-1])
+                        ss.toast = f"Saved: {item['summary']}" if ok else msg
+                        st.rerun()
+                    if b2.button("✖ Reject", key=f"no_{item['id']}", width="stretch"):
+                        gr.reject(store, item["id"])
+                        ss.toast = "Entry rejected. Nothing was saved."
+                        st.rerun()
+
     with right:
         with st.container(border=True):
-            st.subheader("Pending approval")
-            pending = [x for x in store["pending"] if x["status"] == "pending"]
-            if not pending:
-                st.caption("Nothing waiting. Ask the coach to log something, then approve it here.")
-            for item in pending:
-                (st.warning if "[FLAGGED]" in item["summary"] else st.info)(item["summary"])
-                b1, b2 = st.columns(2)
-                if b1.button("Approve", key=f"ok_{item['id']}", width="stretch"):
-                    ok, msg = gr.commit(store, item["id"])
-                    if ok:
-                        persist(store["records"][-1])
-                    ss.toast = f"Saved: {item['summary']}" if ok else msg
-                    st.rerun()
-                if b2.button("Reject", key=f"no_{item['id']}", width="stretch"):
-                    gr.reject(store, item["id"])
-                    ss.toast = "Entry rejected. Nothing was saved."
-                    st.rerun()
-        with st.container(border=True):
-            st.subheader("Daily check-in")
+            st.subheader("Today at a glance")
             done = [k for k, _ in CHECKIN if rows_of(k)]
-            st.progress(len(done) / len(CHECKIN), text=f"{len(done)} of {len(CHECKIN)} logged")
+            st.progress(len(done) / len(CHECKIN), text=f"Check-in: {len(done)} of {len(CHECKIN)} logged")
             st.markdown("\n".join(f"{'✅' if k in done else '⬜'} {label}" for k, label in CHECKIN))
+            if streak_n and not logged_today:
+                st.caption(f"🔥 {streak_n}-day streak. Log something today to keep it going.")
+        with st.container(border=True):
+            st.subheader("Insights")
+            ins = INS.compute(records)
+            if not ins:
+                st.caption("Log a few readings or load the sample week to see insights here.")
+            for icon, text, level in ins[:4]:
+                ui.insight(icon, text, level)
+            st.caption("General guidance, not a diagnosis.")
 
 with tab_dash:
     if not records:
@@ -408,6 +461,18 @@ with tab_dash:
             load_sample_week()
             st.rerun()
     else:
+        ins_all = INS.compute(records)
+        top_l, top_r = st.columns([4, 1])
+        with top_r:
+            st.download_button(
+                "📄 Download report", report.build(store["patient"], records, ins_all),
+                file_name=f"health_report_{TODAY}.html", mime="text/html", width="stretch",
+                help="Opens in any browser. Use Print > Save as PDF.",
+            )
+        with top_l:
+            for icon, text, level in ins_all:
+                ui.insight(icon, text, level)
+
         k1, k2, k3, k4, k5 = st.columns(5)
         bp = rows_of("blood_pressure")
         glu = rows_of("glucose")
@@ -544,7 +609,7 @@ with tab_skills:
         st.success(f"Memory is ON for this profile. Approved records are saved and reload next time. "
                    f"Retention: {memory.RETENTION_DAYS} days.")
     else:
-        st.info("Memory is OFF. Turn it on in the sidebar and enter a profile code.")
+        st.info("Memory is OFF. Turn it on in the sidebar (10-day memory) and enter a profile code.")
     by_day = Counter(str(r.get("date") or TODAY) for r in records)
     if by_day:
         rows = []
