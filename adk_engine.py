@@ -1,15 +1,15 @@
 """Multi-agent engine built on Google ADK.
 
-  coach (coordinator)
-   |-- nutrition_agent   (suggest_foods, propose_log_meal)
-   |-- medication_agent  (get_patient_summary, propose_log_medication)
-   |-- wellbeing_agent   (propose_log_wellbeing, propose_log_stress)
-   |-- vitals_agent      (propose_log_blood_pressure, propose_log_glucose, propose_log_weight)
-   `-- lifestyle_agent   (propose_log_sleep, propose_log_workout)
+  coach (coordinator)            skills: daily-checkin-summary, memory-recall, escalation-protocol
+   |-- nutrition_agent           skills: diabetes-friendly-meals
+   |-- medication_agent
+   |-- wellbeing_agent           skills: escalation-protocol
+   |-- vitals_agent              skills: vitals-interpretation, escalation-protocol
+   `-- lifestyle_agent           skills: sleep-and-activity-coaching
 
-Specialists are exposed to the coordinator as AgentTools. Every agent carries the same ADK
-callbacks (callbacks.py) for end-to-end tracing and the privacy shield. The ADK session keeps
-conversation memory for the whole Streamlit session (one engine and session per model).
+Specialists are exposed to the coordinator as AgentTools. Skills are loaded on demand through
+ADK's SkillToolset (progressive disclosure). Every agent carries the same ADK callbacks
+(callbacks.py) for end-to-end tracing and the privacy shield.
 """
 import asyncio
 import inspect
@@ -24,7 +24,9 @@ from google.adk.tools.agent_tool import AgentTool
 from google.genai import types
 
 import callbacks as CB
+import memory_tools
 import privacy
+import skills_catalog as SK
 import tools as T
 import tracing
 
@@ -44,9 +46,11 @@ Your reply is spoken aloud: 1-3 short sentences, plain text, no markdown, no lis
 The patient's name appears as [PATIENT] for privacy. Keep that token exactly as written.
 Delegate: nutrition_agent for food ideas and meal logging, medication_agent for medication logging,
 wellbeing_agent for mood and stress, vitals_agent for blood pressure, glucose and weight,
-lifestyle_agent for sleep and workouts. Use get_saved_records when asked what was saved or logged
-earlier (it can filter by type), and get_patient_summary for patient facts. Never invent data.
+lifestyle_agent for sleep and workouts. Use get_saved_records for what was saved in this session,
+get_history_summary for the last 10 days, and get_patient_summary for patient facts. Never invent data.
 Never say something is saved: logs are only prepared and the user must press Approve.
+Skills: load a skill only when the user asks for a summary, history, guidance or a safety question.
+For plain logging, do not load any skill.
 If a specialist reports a safety alert, relay it clearly. Never diagnose and never change doses;
 refer those to a doctor.
 If a specialist reports a block (allergy, diet or implausible value), explain why and offer a fix."""
@@ -56,6 +60,10 @@ Call your tools, then answer in one or two short factual sentences. State the to
 (awaiting_user_approval or blocked and the reason) and repeat any safety_alert exactly.
 Never claim anything is saved."""
 
+SKILL_HINT = """
+Skills: load a relevant skill only when asked for guidance, interpretation or tips.
+For plain logging, do not load any skill."""
+
 _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True).start()
 
@@ -64,15 +72,30 @@ def _run_sync(coro, timeout=90):
     return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
 
 
+def _skill_tools(agent_name: str) -> list:
+    """SkillToolset for this agent, or nothing if the installed ADK has no skills support."""
+    try:
+        found = SK.adk_skills_for(agent_name)
+        if not found:
+            return []
+        from google.adk.tools import skill_toolset
+
+        return [skill_toolset.SkillToolset(skills=found)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def build_agents(state: dict, model: str):
-    f = privacy.with_privacy(state, T.make_tools(state))
+    f = memory_tools.extend(state, privacy.with_privacy(state, T.make_tools(state)))
     cb = CB.make_callbacks(state)
 
     def specialist(name, description, role, tool_list):
+        skill_tools = _skill_tools(name)
         return Agent(
             name=name, model=model, description=description,
-            instruction=f"You are the {role} specialist for a synthetic patient." + SPECIALIST_SUFFIX,
-            tools=tool_list, **cb,
+            instruction=(f"You are the {role} specialist for a synthetic patient." + SPECIALIST_SUFFIX
+                         + (SKILL_HINT if skill_tools else "")),
+            tools=tool_list + skill_tools, **cb,
         )
 
     nutrition = specialist(
@@ -95,10 +118,10 @@ def build_agents(state: dict, model: str):
         description="Health coach coordinator.",
         instruction=COACH_INSTRUCTION,
         tools=[
-            f["get_patient_summary"], f["get_saved_records"],
+            f["get_patient_summary"], f["get_saved_records"], f["get_history_summary"],
             AgentTool(agent=nutrition), AgentTool(agent=medication), AgentTool(agent=wellbeing),
             AgentTool(agent=vitals), AgentTool(agent=lifestyle),
-        ],
+        ] + _skill_tools("coach"),
         **cb,
     )
 

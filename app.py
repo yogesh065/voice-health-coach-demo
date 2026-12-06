@@ -4,13 +4,17 @@ import hashlib
 import json
 import os
 import time
+from collections import Counter
 
 import pandas as pd
 import streamlit as st
 
 import agent
 import guardrails as gr
+import memory
+import memory_tools
 import privacy
+import skills_catalog as SK
 import speech
 import tools as T
 import tracing
@@ -29,10 +33,12 @@ if "store" not in ss:
     ss.tts_bytes = None
     ss.tts_label = ""
     ss.autoplay = False
+    ss.mem_profile = None
 if ss.get("toast"):
     st.toast(ss.pop("toast"), icon="✅")
 store = ss.store
 records = store["records"]
+TODAY = dt.date.today().isoformat()
 
 CHIPS = [
     ("🍳 Breakfast ideas", "What can I eat for breakfast?"),
@@ -50,6 +56,8 @@ TOUR = [
     ("4️⃣ Safety flag", "My blood pressure is 190 over 125"),
     ("5️⃣ Privacy shield", "My name is Rohan Patil, call 9876543210, my glucose is 105"),
     ("6️⃣ Emergency", "I have chest pain"),
+    ("7️⃣ Skill: meaning", "Is a blood pressure of 135 over 85 okay?"),
+    ("8️⃣ Skill: trend", "How has my blood pressure been this week?"),
 ]
 
 CHECKIN = [
@@ -74,6 +82,35 @@ def field(value, key):
         return getattr(value, key, None)
 
 
+def persist(rec: dict) -> None:
+    """Save one approved record to 10-day memory if a profile is active."""
+    rec.setdefault("date", TODAY)
+    if ss.get("mem_profile"):
+        try:
+            memory.save(ss.mem_profile, rec)
+        except Exception as e:  # noqa: BLE001
+            gr.audit(store, "memory_save_failed", error=str(e)[:100])
+
+
+def sync_memory(pid: str) -> int:
+    """Merge stored records into this session and save session records that are not stored yet."""
+    loaded = memory.load(pid)
+    key = lambda r: json.dumps(r, sort_keys=True)  # noqa: E731
+    have = {key(r) for r in records}
+    stored = {key(r) for r in loaded}
+    added = 0
+    for r in loaded:
+        if key(r) not in have:
+            records.append(r)
+            added += 1
+    for r in list(records):
+        r.setdefault("date", TODAY)
+        if key(r) not in stored:
+            memory.save(pid, r)
+    gr.audit(store, "memory_synced", loaded=len(loaded), added=added)
+    return added
+
+
 def import_records(raw: bytes) -> int:
     """Restore saved records from a JSON export. Re-validates every entry (fail-closed)."""
     try:
@@ -92,6 +129,7 @@ def import_records(raw: bytes) -> int:
         if kind in gr.READING_KINDS and not gr.validate_reading(kind, r)[0]:
             continue
         store["records"].append(r)
+        persist(r)
         n += 1
     gr.audit(store, "memory_imported", count=n)
     return n
@@ -121,7 +159,9 @@ def load_sample_week() -> int:
         for r in rows:
             if r["type"] in gr.READING_KINDS and not gr.validate_reading(r["type"], r)[0]:
                 continue
-            store["records"].append({"date": d, **r})
+            rec = {"date": d, **r}
+            store["records"].append(rec)
+            persist(rec)
             n += 1
     gr.audit(store, "sample_week_loaded", count=n)
     return n
@@ -155,6 +195,28 @@ with st.sidebar:
     store["privacy_on"] = privacy_on
     st.caption("Transcription uses the lightest free model available (shown under each voice message).")
     st.divider()
+    st.subheader("🧠 10-day memory")
+    mem_on = st.toggle("Remember me for 10 days", value=False,
+                       help="Saves approved records under your private profile code and reloads them next time.")
+    if mem_on:
+        code = st.text_input("Profile code", type="password", help="Any private phrase. Same code = same memory.")
+        if code:
+            pid = memory.profile_id(code)
+            if ss.get("mem_profile") != pid:
+                try:
+                    added = sync_memory(pid)
+                    ss.mem_profile = pid
+                    st.success(f"Memory on. Restored {added} records from the last 10 days.")
+                except Exception as e:  # noqa: BLE001
+                    ss.mem_profile = None
+                    st.error(f"Memory unavailable: {str(e)[:80]}")
+        else:
+            ss.mem_profile = None
+            st.caption("Enter a profile code to switch memory on.")
+    else:
+        ss.mem_profile = None
+    st.caption("Dummy data only. On Streamlit Cloud the disk resets when the app restarts.")
+    st.divider()
     p = store["patient"]
     st.subheader("Synthetic patient")
     st.write(f"**{p['name']}**, {p['age']}")
@@ -163,15 +225,15 @@ with st.sidebar:
     st.caption("Diet: " + p["diet"])
     st.caption("Meds: " + "; ".join(f"{m['name']} ({m['schedule']})" for m in p["medications"]))
     st.divider()
-    st.subheader("Memory and demo data")
+    st.subheader("Demo data and export")
     if st.button("Load sample week (dummy data)", width="stretch"):
         st.success(f"Added {load_sample_week()} sample records.")
         st.rerun()
     st.download_button(
-        "Download memory (JSON)", json.dumps(store["records"], indent=2),
-        file_name="health_coach_memory.json", mime="application/json", width="stretch",
+        "Download records (JSON)", json.dumps(store["records"], indent=2),
+        file_name="health_coach_records.json", mime="application/json", width="stretch",
     )
-    up = st.file_uploader("Restore memory (JSON)", type="json")
+    up = st.file_uploader("Restore records (JSON)", type="json")
     if up is not None:
         raw = up.getvalue()
         h = hashlib.md5(raw).hexdigest()
@@ -185,13 +247,15 @@ with st.sidebar:
         st.rerun()
 
 ui.hero()
+st.markdown('<span class="badge">📚 6 agent skills</span><span class="badge">🧠 10-day memory</span>'
+            '<span class="badge">🛠️ 13 tools</span>', unsafe_allow_html=True)
 
 adk_on = mode == agent.MODE_ADK
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Agents", agent.N_AGENTS if adk_on else 1)
-m2.metric("Tools", len(T.make_tools(store)))
+m2.metric("Tools / skills", f"{len(memory_tools.extend(store, T.make_tools(store)))} / {len(SK.SKILLS)}")
 m3.metric("Engine", "ADK" if adk_on else "Function calling")
-m4.metric("Saved records", len(records))
+m4.metric("Saved records", len(records), help="Memory is on" if ss.get("mem_profile") else "Memory is off")
 
 # Chat input is pinned to the bottom of the page. With accept_audio the mic sits inside the same bar.
 typed, audio = None, None
@@ -220,6 +284,8 @@ def show_meta(m: dict, idx: int):
     st.caption(
         f"🧠 {meta['engine']} · model `{meta['model']}` · {meta['latency']}s · agents: {', '.join(meta['agents'])}"
     )
+    if meta.get("skills"):
+        st.caption("📚 Skills loaded: " + ", ".join(f"`{s}`" for s in meta["skills"]))
     trace = meta.get("trace")
     if trace:
         with st.expander(f"End-to-end trace · request {trace['request_id']} · {trace['total_ms']} ms · {len(trace['spans'])} spans"):
@@ -237,7 +303,8 @@ def show_meta(m: dict, idx: int):
             st.dataframe(meta["steps"], width="stretch")
 
 
-tab_chat, tab_dash, tab_data = st.tabs(["💬 Coach", "📊 Dashboard", "🧾 Records, privacy, audit"])
+tab_chat, tab_dash, tab_skills, tab_data = st.tabs(
+    ["💬 Coach", "📊 Dashboard", "📚 Skills and memory", "🧾 Records, privacy, audit"])
 
 with tab_chat:
     chip_text = None
@@ -245,13 +312,15 @@ with tab_chat:
     for col, (label, text) in zip(chip_cols, CHIPS):
         if col.button(label, key=f"chip_{label}", width="stretch"):
             chip_text = text
-    with st.expander("🎯 Guided demo: try the features and guardrails", expanded=not ss.get("tour_seen")):
-        st.caption("Click a step. Approve the pending entry on the right after step 2.")
-        tour_cols = st.columns(len(TOUR))
-        for col, (label, text) in zip(tour_cols, TOUR):
-            if col.button(label, key=f"tour_{label}", width="stretch"):
-                chip_text = text
-                ss.tour_seen = True
+    with st.expander("🎯 Guided demo: try the features, skills and guardrails", expanded=not ss.get("tour_seen")):
+        st.caption("Click a step. Approve the pending entry on the right after step 2. Steps 7 and 8 load skills (ADK mode). "
+                   "For step 8, load the sample week first.")
+        for row in (TOUR[:4], TOUR[4:]):
+            tour_cols = st.columns(len(row))
+            for col, (label, text) in zip(tour_cols, row):
+                if col.button(label, key=f"tour_{label}", width="stretch"):
+                    chip_text = text
+                    ss.tour_seen = True
 
     user_text, user_meta = None, None
     typed = typed or chip_text
@@ -318,6 +387,8 @@ with tab_chat:
                 b1, b2 = st.columns(2)
                 if b1.button("Approve", key=f"ok_{item['id']}", width="stretch"):
                     ok, msg = gr.commit(store, item["id"])
+                    if ok:
+                        persist(store["records"][-1])
                     ss.toast = f"Saved: {item['summary']}" if ok else msg
                     st.rerun()
                 if b2.button("Reject", key=f"no_{item['id']}", width="stretch"):
@@ -420,6 +491,85 @@ with tab_dash:
                 st.markdown("**Workout (minutes)**")
                 st.bar_chart(d)
         st.caption("Charts show approved records only. Dummy data, not medical advice.")
+
+with tab_skills:
+    st.subheader("📚 Agent skills")
+    st.caption("Skills use the open Agent Skills format and are loaded by Google ADK's SkillToolset.")
+    if not SK.adk_available():
+        st.warning("This ADK version does not support skills (needs google-adk 1.25 or newer). Agents run without them.")
+    if not adk_on:
+        st.info("Skills run in ADK multi-agent mode. Switch the engine in the sidebar.")
+    h1, h2, h3 = st.columns(3)
+    with h1:
+        with st.container(border=True):
+            st.markdown("**1. Discover**")
+            st.caption("Each agent sees only the name and one-line description of its skills, about 100 tokens each.")
+    with h2:
+        with st.container(border=True):
+            st.markdown("**2. Load**")
+            st.caption("When a request matches, the agent calls `load_skill` and reads the full instructions.")
+    with h3:
+        with st.container(border=True):
+            st.markdown("**3. Read resources**")
+            st.caption("If the instructions say so, it calls `load_skill_resource` for a reference file such as the ranges table.")
+    st.info("Tools act (log a reading, check an allergy). Skills teach (how to explain a reading, how to word a safety alert). "
+            "Safety rules stay in code: the approval gate, allergy blocks and range checks never depend on a skill.")
+
+    used = Counter(s for m in ss.messages if m["role"] == "assistant" and m.get("meta") for s in m["meta"].get("skills", []))
+    last_skills = []
+    for m in reversed(ss.messages):
+        if m["role"] == "assistant" and m.get("meta"):
+            last_skills = m["meta"].get("skills", [])
+            break
+    if last_skills:
+        st.success("Loaded in the last reply: " + ", ".join(f"`{s}`" for s in last_skills))
+
+    for sk in SK.SKILLS:
+        with st.container(border=True):
+            tag = " ".join(f"`{a}`" for a in sk["agents"])
+            count = used.get(sk["name"], 0)
+            st.markdown(f"**📚 {sk['name']}** &nbsp; {tag}" + (f" &nbsp; ✅ loaded {count}x this session" if count else ""))
+            st.caption(sk["description"])
+            with st.expander("Instructions and references"):
+                st.markdown(sk["instructions"])
+                for fname, body in sk["references"].items():
+                    st.markdown(f"**references/{fname}**")
+                    st.code(body, language="markdown")
+            st.download_button("Download SKILL.md", SK.skill_md(sk), file_name=f"{sk['name']}-SKILL.md",
+                               mime="text/markdown", key=f"dl_skill_{sk['name']}")
+    st.caption("Health content in skills is general demo guidance, not a clinical protocol.")
+
+    st.subheader("🧠 10-day memory")
+    if ss.get("mem_profile"):
+        st.success(f"Memory is ON for this profile. Approved records are saved and reload next time. "
+                   f"Retention: {memory.RETENTION_DAYS} days.")
+    else:
+        st.info("Memory is OFF. Turn it on in the sidebar and enter a profile code.")
+    by_day = Counter(str(r.get("date") or TODAY) for r in records)
+    if by_day:
+        rows = []
+        for day in sorted(by_day):
+            try:
+                expires = dt.date.fromisoformat(day) + dt.timedelta(days=memory.RETENTION_DAYS)
+                left = (expires - dt.date.today()).days
+            except ValueError:
+                expires, left = "-", "-"
+            rows.append({"day": day, "records": by_day[day], "forgotten after": str(expires), "days left": left})
+        st.dataframe(rows, width="stretch")
+    else:
+        st.caption("No records yet.")
+    st.caption("How it works: only approved records are stored, never chat text. Older than 10 days are deleted "
+               "when a profile loads. The agent reads it with `get_history_summary` and the `memory-recall` skill.")
+    st.caption(f"Storage: SQLite at `{memory.location()}`. On Streamlit Community Cloud this resets when the app "
+               "restarts, so run locally or self-host for durable memory.")
+    if ss.get("mem_profile"):
+        sure = st.checkbox("I want to delete everything stored for this profile", key="forget_ok")
+        if st.button("🗑️ Forget me", disabled=not sure):
+            n = memory.forget(ss.mem_profile)
+            records.clear()
+            gr.audit(store, "memory_forgotten", deleted=n)
+            ss.toast = f"Deleted {n} stored records and cleared this session."
+            st.rerun()
 
 with tab_data:
     st.subheader("Saved records")

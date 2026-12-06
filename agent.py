@@ -1,10 +1,12 @@
 """Orchestrator: emergency screen -> Google ADK multi-agent engine -> single-agent fallback."""
+import re
 import time
 
 from google import genai
 from google.genai import types
 
 import guardrails as gr
+import memory_tools
 import privacy
 import tools as T
 
@@ -16,6 +18,7 @@ N_AGENTS = 6
 MODE_ADK = f"Google ADK multi-agent ({N_AGENTS} agents)"
 MODE_SINGLE = "Single agent + function calling (faster)"
 ADK_MODEL_ATTEMPTS = 3
+SKILL_LOAD_TOOLS = ("load_skill", "load_skill_resource", "run_skill_script")
 
 RETRYABLE = (
     "404", "NOT_FOUND", "no longer available",
@@ -27,7 +30,8 @@ SYSTEM = """You are a friendly demo health coach for a SYNTHETIC patient. Replie
 so keep them to 1-3 short sentences, plain text, no markdown, no lists.
 The patient's name appears as [PATIENT] for privacy. Keep that token exactly as written.
 Rules:
-- Use tools for patient facts, saved records, food suggestions and logging. Never invent data.
+- Use tools for patient facts, saved records, history, food suggestions and logging. Never invent data.
+- For questions about the last days or trends, call get_history_summary (maximum 10 days).
 - To log a meal, medication, mood, stress, sleep, weight, blood pressure, glucose or workout, call the
   matching propose_* tool. Then say you prepared it and the user must press Approve. Never say it is
   already saved.
@@ -106,12 +110,12 @@ def _single_agent(client, messages, user_text, state, model):
             role = "user" if m["role"] == "user" else "model"
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=m["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
-    tool_list = list(privacy.with_privacy(state, T.make_tools(state)).values())
+    tool_map = memory_tools.extend(state, privacy.with_privacy(state, T.make_tools(state)))
     resp, used = _generate(
         client,
         _chain(model),
         contents=contents,
-        config=types.GenerateContentConfig(system_instruction=SYSTEM, tools=tool_list, temperature=0.4),
+        config=types.GenerateContentConfig(system_instruction=SYSTEM, tools=list(tool_map.values()), temperature=0.4),
     )
     text = (resp.text or "").strip() or "Sorry, I didn't catch that. Could you say it again?"
     return text, used, _steps_from(resp)
@@ -125,6 +129,16 @@ def _finalize(text: str, state: dict) -> str:
         if found:
             gr.audit(state, "phi_masked_in_output", found=privacy.fmt(found))
     return privacy.restore(text, state["patient"]["name"])
+
+
+def _skills_used(trace: dict) -> list:
+    """Skill names loaded during this request (from load_skill tool spans)."""
+    names = []
+    for s in trace["spans"]:
+        if s["kind"] == "tool" and s["name"] == "load_skill":
+            m = re.search(r"['\"](?:skill_)?name['\"]:\s*['\"]([^'\"]+)['\"]", s["detail"])
+            names.append(m.group(1) if m else "unknown-skill")
+    return names
 
 
 def _run_adk(api_key, user_text, state, model, holder, input_findings, t0):
@@ -150,18 +164,18 @@ def _run_adk(api_key, user_text, state, model, holder, input_findings, t0):
         agents = ["coach"] + [n for n in adk_engine.AGENT_NAMES[1:] if n in called]
         label = "Google ADK multi-agent" + (f" (fell back from {model})" if m != model else "")
         meta = {"engine": label, "model": m, "agents": agents, "steps": [], "trace": trace,
-                "latency": round(time.time() - t0, 1)}
+                "skills": _skills_used(trace), "latency": round(time.time() - t0, 1)}
         return text, meta
     raise last
 
 
 def respond(client, api_key, messages, user_text, state, model, mode, holder, input_findings=None):
-    """Return (reply_text, meta). meta describes engine, model, agents and the end-to-end trace."""
+    """Return (reply_text, meta). meta describes engine, model, agents, skills and the end-to-end trace."""
     t0 = time.time()
     if gr.is_emergency(user_text):
         gr.audit(state, "emergency_screen", text=user_text[:60])
         return gr.EMERGENCY_REPLY, {"engine": "Emergency screen (no LLM)", "model": "none",
-                                    "agents": ["guardrail"], "steps": [], "latency": 0.0}
+                                    "agents": ["guardrail"], "steps": [], "skills": [], "latency": 0.0}
     note = ""
     if mode == MODE_ADK:
         try:
@@ -175,7 +189,8 @@ def respond(client, api_key, messages, user_text, state, model, mode, holder, in
     except Exception as e:  # noqa: BLE001
         gr.audit(state, "llm_error", error=str(e)[:200])
         return ("All free Gemini models are busy right now. Please try again in a minute.",
-                {"engine": "error", "model": "none", "agents": [], "steps": [], "latency": round(time.time() - t0, 1)})
+                {"engine": "error", "model": "none", "agents": [], "steps": [], "skills": [],
+                 "latency": round(time.time() - t0, 1)})
     meta = {"engine": "Single agent + function calling" + note, "model": used, "agents": ["single agent"],
-            "steps": steps, "latency": round(time.time() - t0, 1)}
+            "steps": steps, "skills": [], "latency": round(time.time() - t0, 1)}
     return _finalize(text, state), meta
