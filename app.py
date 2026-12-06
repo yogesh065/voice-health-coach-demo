@@ -1,12 +1,15 @@
 import copy
 import hashlib
+import json
 import os
+import time
 
 import streamlit as st
 
 import agent
 import guardrails as gr
 import speech
+import tools as T
 from data import PATIENT
 
 st.set_page_config(page_title="Voice Health Coach Demo", page_icon="🩺", layout="wide")
@@ -16,7 +19,9 @@ if "store" not in ss:
     ss.store = {"patient": copy.deepcopy(PATIENT), "pending": [], "records": [], "audit": []}
     ss.messages = [{"role": "assistant", "content": "Hi Asha, I'm your demo health coach. Type or tap the mic and talk to me."}]
     ss.last_audio = None
+    ss.last_import = None
     ss.tts_bytes = None
+    ss.tts_label = ""
     ss.autoplay = False
 store = ss.store
 
@@ -28,14 +33,36 @@ def secret(name: str, default: str = "") -> str:
         return os.environ.get(name, default)
 
 
+def import_records(raw: bytes) -> int:
+    """Restore saved records from a JSON export. Re-validates every entry (fail-closed)."""
+    try:
+        items = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return 0
+    n = 0
+    for r in items if isinstance(items, list) else []:
+        if not isinstance(r, dict) or r.get("type") not in ("meal", "medication", "wellbeing"):
+            continue
+        if not all(isinstance(v, (str, int, float, bool)) for v in r.values()):
+            continue
+        if r["type"] == "meal" and not gr.check_food(str(r.get("food", "")), store["patient"])[0]:
+            continue
+        store["records"].append(r)
+        n += 1
+    gr.audit(store, "memory_imported", count=n)
+    return n
+
+
 with st.sidebar:
     st.header("Settings")
     api_key = secret("GEMINI_API_KEY") or st.text_input(
         "Gemini API key", type="password", help="Free key from aistudio.google.com"
     )
-    model = secret("GEMINI_MODEL", agent.DEFAULT_MODEL)
+    mode = st.radio("Engine", [agent.MODE_ADK, agent.MODE_SINGLE])
+    model = st.selectbox("Reply model", agent.MODELS, index=0)
     speak = st.toggle("Speak replies", value=True)
     voice_label = st.selectbox("Voice", list(speech.VOICES))
+    st.caption("Transcription uses the lightest free model available (shown under each voice message).")
     st.divider()
     p = store["patient"]
     st.subheader("Synthetic patient")
@@ -44,6 +71,20 @@ with st.sidebar:
     st.caption("Allergies: " + ", ".join(p["allergies"]))
     st.caption("Diet: " + p["diet"])
     st.caption("Meds: " + "; ".join(f"{m['name']} ({m['schedule']})" for m in p["medications"]))
+    st.divider()
+    st.subheader("Memory")
+    st.caption("Saved records live for this browser session. Download them to keep them, upload to restore.")
+    st.download_button(
+        "Download memory (JSON)", json.dumps(store["records"], indent=2),
+        file_name="health_coach_memory.json", mime="application/json",
+    )
+    up = st.file_uploader("Restore memory (JSON)", type="json")
+    if up is not None:
+        raw = up.getvalue()
+        h = hashlib.md5(raw).hexdigest()
+        if ss.last_import != h:
+            ss.last_import = h
+            st.success(f"Restored {import_records(raw)} records.")
     st.warning("Demo with dummy data. Not medical advice.")
     if st.button("Reset demo"):
         for k in list(ss.keys()):
@@ -51,9 +92,24 @@ with st.sidebar:
         st.rerun()
 
 st.title("🩺 Voice + Text Health Coach")
-st.caption("Gemini agent with tools, a propose-then-commit write gate, and safety guardrails.")
+st.caption("Google ADK multi-agent system with tools, a propose-then-commit write gate, and safety guardrails.")
 
-user_text = None
+adk_on = mode == agent.MODE_ADK
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Agents", 4 if adk_on else 1)
+c2.metric("Tools", len(T.make_tools(store)))
+c3.metric("Engine", "ADK" if adk_on else "Function calling")
+c4.metric("Saved records", len(store["records"]))
+if adk_on:
+    with st.expander("Agent team"):
+        st.markdown(
+            "- **coach**: coordinator, talks to the patient and delegates\n"
+            "- **nutrition_agent**: safe food ideas, meal logging\n"
+            "- **medication_agent**: medication adherence logging\n"
+            "- **wellbeing_agent**: mood logging"
+        )
+
+user_text, user_meta = None, None
 audio = st.audio_input("🎙️ Speak to the coach")
 typed = st.chat_input("...or type a message")
 
@@ -62,7 +118,7 @@ if not api_key:
 elif audio is not None or typed:
     client = agent.get_client(api_key)
     if typed:
-        user_text = typed
+        user_text, user_meta = typed, {"typed": True}
     elif audio is not None:
         raw = audio.getvalue()
         digest = hashlib.md5(raw).hexdigest()
@@ -70,15 +126,39 @@ elif audio is not None or typed:
             ss.last_audio = digest
             with st.spinner("Transcribing..."):
                 try:
-                    user_text = agent.transcribe(client, raw, model)
+                    t0 = time.time()
+                    user_text, stt_model = agent.transcribe(client, raw)
+                    user_meta = {"stt_model": stt_model, "stt_s": round(time.time() - t0, 1)}
                 except Exception as e:  # noqa: BLE001
                     st.error(f"Transcription failed: {str(e)[:120]}")
     if user_text:
         with st.spinner("Thinking..."):
-            reply = agent.respond(client, ss.messages, user_text, store, model)
-        ss.messages += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
-        ss.tts_bytes = speech.synthesize(reply, speech.VOICES[voice_label]) if speak else None
+            reply, meta = agent.respond(client, api_key, ss.messages, user_text, store, model, mode, ss)
+        ss.messages += [
+            {"role": "user", "content": user_text, "meta": user_meta},
+            {"role": "assistant", "content": reply, "meta": meta},
+        ]
+        ss.tts_bytes, ss.tts_label = (speech.synthesize(reply, speech.VOICES[voice_label]) if speak else (None, ""))
         ss.autoplay = True
+
+
+def show_meta(m: dict):
+    meta = m.get("meta")
+    if not meta:
+        return
+    if m["role"] == "user":
+        if meta.get("typed"):
+            st.caption("⌨️ typed")
+        else:
+            st.caption(f"🎙️ Transcribed by `{meta['stt_model']}` in {meta['stt_s']}s")
+        return
+    st.caption(
+        f"🧠 {meta['engine']} · model `{meta['model']}` · {meta['latency']}s · agents: {', '.join(meta['agents'])}"
+    )
+    if meta.get("steps"):
+        with st.expander(f"Agent trace ({len(meta['steps'])} steps)"):
+            st.dataframe(meta["steps"], use_container_width=True)
+
 
 left, right = st.columns([3, 2])
 
@@ -86,8 +166,10 @@ with left:
     for m in ss.messages:
         with st.chat_message(m["role"]):
             st.write(m["content"])
+            show_meta(m)
     if ss.tts_bytes and speak:
         st.audio(ss.tts_bytes, format="audio/mp3", autoplay=ss.autoplay)
+        st.caption(f"🔊 Voice: {ss.tts_label}")
         ss.autoplay = False
 
 with right:
@@ -97,12 +179,12 @@ with right:
         st.caption("Nothing waiting. Try: 'I had Vegetable poha, 250 calories' or 'Log peanut chikki'.")
     for item in pending:
         st.info(item["summary"])
-        c1, c2 = st.columns(2)
-        if c1.button("Approve", key=f"ok_{item['id']}"):
+        b1, b2 = st.columns(2)
+        if b1.button("Approve", key=f"ok_{item['id']}"):
             ok, msg = gr.commit(store, item["id"])
             (st.success if ok else st.error)(msg)
             st.rerun()
-        if c2.button("Reject", key=f"no_{item['id']}"):
+        if b2.button("Reject", key=f"no_{item['id']}"):
             gr.reject(store, item["id"])
             st.rerun()
     st.subheader("Saved records")

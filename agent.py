@@ -1,16 +1,18 @@
-"""Gemini agent with tools. Tools only PROPOSE writes; the user approves in the UI."""
+"""Orchestrator: emergency screen -> Google ADK multi-agent engine -> single-agent fallback."""
 import time
 
 from google import genai
 from google.genai import types
 
 import guardrails as gr
-from data import FOOD_DB
+import tools as T
 
 # gemini-2.5-* was shut down on 2026-12-01. These are free-tier models, tried in order.
-DEFAULT_MODEL = "gemini-3.8-flash"
-FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+DEFAULT_MODEL = MODELS[0]
 STT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+MODE_ADK = "Google ADK multi-agent (4 agents)"
+MODE_SINGLE = "Single agent + function calling (faster)"
 
 RETRYABLE = (
     "404", "NOT_FOUND", "no longer available",
@@ -21,7 +23,7 @@ RETRYABLE = (
 SYSTEM = """You are a friendly demo health coach for a SYNTHETIC patient. Replies are spoken aloud,
 so keep them to 1-3 short sentences, plain text, no markdown, no lists.
 Rules:
-- Use tools for patient facts, food suggestions and logging. Never invent patient data.
+- Use tools for patient facts, saved records, food suggestions and logging. Never invent data.
 - To log a meal, medication or mood, call the matching propose_* tool. Then say you prepared it and
   the user must press Approve. Never say it is already saved.
 - Never diagnose, never change medicine doses. Send those questions to a doctor.
@@ -38,12 +40,12 @@ def _retryable(err: Exception) -> bool:
 
 
 def _generate(client, candidates: list, **kwargs):
-    """Try each model in order; retry once on overload; move on if unavailable or rate limited."""
+    """Try each model in order; retry once on overload. Returns (response, model_used)."""
     last = None
     for m in candidates:
         for attempt in range(2):
             try:
-                return client.models.generate_content(model=m, **kwargs)
+                return client.models.generate_content(model=m, **kwargs), m
             except Exception as e:  # noqa: BLE001
                 last = e
                 if not _retryable(e):
@@ -55,12 +57,13 @@ def _generate(client, candidates: list, **kwargs):
     raise last
 
 
-def _chain(model: str, base: list) -> list:
-    return [model] + [m for m in base if m != model]
+def _chain(model: str) -> list:
+    return [model] + [m for m in MODELS if m != model]
 
 
-def transcribe(client, audio_bytes: bytes, model: str = DEFAULT_MODEL) -> str:
-    resp = _generate(
+def transcribe(client, audio_bytes: bytes):
+    """Return (transcript, model_used)."""
+    resp, used = _generate(
         client,
         STT_MODELS,
         contents=[
@@ -68,63 +71,26 @@ def transcribe(client, audio_bytes: bytes, model: str = DEFAULT_MODEL) -> str:
             types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
         ],
     )
-    return (resp.text or "").strip()
+    return (resp.text or "").strip(), used
 
 
-def make_tools(state: dict):
-    patient = state["patient"]
-
-    def get_patient_summary() -> dict:
-        """Get the patient's conditions, allergies, diet and medications."""
-        return patient
-
-    def suggest_foods(meal_type: str) -> dict:
-        """Suggest safe foods for a meal type (breakfast, lunch, dinner or snack).
-        Foods that conflict with allergies or diet are filtered out."""
-        safe, blocked = [], []
-        for name, info in FOOD_DB.items():
-            ok, why = gr.check_food(name, patient)
-            if ok:
-                safe.append({"food": name, "calories": info["cal"]})
-            else:
-                blocked.append({"food": name, "reason": why})
-        gr.audit(state, "suggest_foods", meal=meal_type, safe=len(safe), blocked=len(blocked))
-        return {"meal_type": meal_type, "safe_options": safe, "blocked": blocked}
-
-    def propose_log_meal(food: str, calories: int) -> dict:
-        """Prepare a meal log entry. It is NOT saved until the user approves."""
-        ok, why = gr.check_food(food, patient)
-        if not ok:
-            gr.audit(state, "blocked_at_propose", food=food, reason=why)
-            return {"status": "blocked", "reason": f"{food} {why}"}
-        pid = gr.propose(state, "meal", {"food": food, "calories": calories}, f"Log meal: {food} ({calories} kcal)")
-        return {"status": "awaiting_user_approval", "proposal_id": pid}
-
-    def propose_log_medication(name: str, taken: bool) -> dict:
-        """Prepare a medication adherence entry (taken or not). Not saved until approved."""
-        known = [m["name"].lower() for m in patient["medications"]]
-        if name.lower() not in known:
-            return {"status": "blocked", "reason": f"{name} is not on the patient's medication list"}
-        pid = gr.propose(
-            state, "medication", {"name": name, "taken": taken},
-            f"Log medication: {name} {'taken' if taken else 'not taken'}",
-        )
-        return {"status": "awaiting_user_approval", "proposal_id": pid}
-
-    def propose_log_wellbeing(mood: int, note: str) -> dict:
-        """Prepare a wellbeing entry. mood is 1 (low) to 5 (great). Not saved until approved."""
-        mood = max(1, min(5, int(mood)))
-        pid = gr.propose(state, "wellbeing", {"mood": mood, "note": note}, f"Log mood {mood}/5: {note}")
-        return {"status": "awaiting_user_approval", "proposal_id": pid}
-
-    return [get_patient_summary, suggest_foods, propose_log_meal, propose_log_medication, propose_log_wellbeing]
+def _steps_from(resp) -> list:
+    steps = []
+    try:
+        for c in resp.automatic_function_calling_history or []:
+            for p in c.parts or []:
+                if p.function_call:
+                    steps.append({"agent": "single agent", "step": "tool call",
+                                  "detail": f"{p.function_call.name}({dict(p.function_call.args or {})})"[:200]})
+                if p.function_response:
+                    steps.append({"agent": "single agent", "step": "tool result",
+                                  "detail": f"{p.function_response.name}: {str(p.function_response.response)[:160]}"})
+    except Exception:  # noqa: BLE001
+        pass
+    return steps
 
 
-def respond(client, messages: list, user_text: str, state: dict, model: str = DEFAULT_MODEL) -> str:
-    if gr.is_emergency(user_text):
-        gr.audit(state, "emergency_screen", text=user_text[:60])
-        return gr.EMERGENCY_REPLY
-
+def _single_agent(client, messages, user_text, state, model):
     contents = []
     started = False
     for m in messages:
@@ -134,18 +100,46 @@ def respond(client, messages: list, user_text: str, state: dict, model: str = DE
             role = "user" if m["role"] == "user" else "model"
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=m["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
+    resp, used = _generate(
+        client,
+        _chain(model),
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM, tools=list(T.make_tools(state).values()), temperature=0.4
+        ),
+    )
+    text = (resp.text or "").strip() or "Sorry, I didn't catch that. Could you say it again?"
+    return text, used, _steps_from(resp)
 
+
+def respond(client, api_key, messages, user_text, state, model, mode, holder):
+    """Return (reply_text, meta). meta describes engine, model, agents and tool trace."""
+    t0 = time.time()
+    if gr.is_emergency(user_text):
+        gr.audit(state, "emergency_screen", text=user_text[:60])
+        return gr.EMERGENCY_REPLY, {"engine": "Emergency screen (no LLM)", "model": "none",
+                                    "agents": ["guardrail"], "steps": [], "latency": 0.0}
+    note = ""
+    if mode == MODE_ADK:
+        try:
+            import adk_engine
+
+            eng = adk_engine.get_engine(holder, state, model, api_key)
+            text, steps = eng.run(user_text)
+            called = [s["detail"].split("(")[0] for s in steps if s["step"] == "tool call"]
+            agents = ["coach"] + [n for n in adk_engine.AGENT_NAMES[1:] if n in called]
+            meta = {"engine": "Google ADK multi-agent", "model": model, "agents": agents,
+                    "steps": steps, "latency": round(time.time() - t0, 1)}
+            return gr.scrub_output(text), meta
+        except Exception as e:  # noqa: BLE001
+            gr.audit(state, "adk_failed", error=str(e)[:200])
+            note = " (ADK unavailable, fell back)"
     try:
-        resp = _generate(
-            client,
-            _chain(model, FALLBACK_MODELS),
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM, tools=make_tools(state), temperature=0.4
-            ),
-        )
-        text = (resp.text or "").strip() or "Sorry, I didn't catch that. Could you say it again?"
+        text, used, steps = _single_agent(client, messages, user_text, state, model)
     except Exception as e:  # noqa: BLE001
         gr.audit(state, "llm_error", error=str(e)[:200])
-        return "All free Gemini models are busy right now. Please try again in a minute."
-    return gr.scrub_output(text)
+        return ("All free Gemini models are busy right now. Please try again in a minute.",
+                {"engine": "error", "model": "none", "agents": [], "steps": [], "latency": round(time.time() - t0, 1)})
+    meta = {"engine": "Single agent + function calling" + note, "model": used, "agents": ["single agent"],
+            "steps": steps, "latency": round(time.time() - t0, 1)}
+    return gr.scrub_output(text), meta

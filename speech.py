@@ -40,18 +40,18 @@ def _gtts(text: str) -> bytes:
 
 
 def synthesize(text: str, voice: str = "en-IN-NeerjaNeural"):
-    """Return MP3 bytes, or None if every engine fails."""
+    """Return (mp3_bytes, engine_label), or (None, 'none') if every engine fails."""
     text = clean(text)
     if not text:
-        return None
+        return None, "none"
     try:
         with ThreadPoolExecutor(max_workers=1) as ex:
             data = ex.submit(_run_edge, text, voice).result(timeout=25)
         if data:
-            return data
+            return data, f"edge-tts ({voice})"
     except Exception:  # noqa: BLE001
         pass
     try:
-        return _gtts(text)
+        return _gtts(text), "gTTS (fallback)"
     except Exception:  # noqa: BLE001
-        return None
+        return None, "none"

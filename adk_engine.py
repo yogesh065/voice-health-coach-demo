@@ -1,0 +1,134 @@
+"""Multi-agent engine built on Google ADK.
+
+  coach (coordinator)
+   |-- nutrition_agent   (suggest_foods, propose_log_meal)
+   |-- medication_agent  (get_patient_summary, propose_log_medication)
+   `-- wellbeing_agent   (propose_log_wellbeing)
+
+Specialists are exposed to the coordinator as AgentTools. The ADK session keeps
+conversation memory for the whole Streamlit session.
+"""
+import asyncio
+import inspect
+import os
+import threading
+import uuid
+
+from google.adk.agents import Agent
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.adk.tools.agent_tool import AgentTool
+from google.genai import types
+
+import tools as T
+
+APP = "voice_health_coach"
+AGENTS = [
+    ("coach", "Coordinator: talks to the patient, delegates to specialists"),
+    ("nutrition_agent", "Safe food ideas and meal logging"),
+    ("medication_agent", "Medication adherence logging"),
+    ("wellbeing_agent", "Mood and wellbeing logging"),
+]
+AGENT_NAMES = [a for a, _ in AGENTS]
+
+COACH_INSTRUCTION = """You are the coordinator of a demo health coach for a SYNTHETIC patient.
+Your reply is spoken aloud: 1-3 short sentences, plain text, no markdown, no lists.
+Delegate: nutrition_agent for food ideas and meal logging, medication_agent for medication logging,
+wellbeing_agent for mood. Use get_saved_records when asked what was saved or eaten earlier,
+and get_patient_summary for patient facts. Never invent data.
+Never say something is saved: logs are only prepared and the user must press Approve.
+Never diagnose and never change medicine doses; refer those to a doctor.
+If a specialist reports a block (allergy or diet), explain why and offer a safe alternative."""
+
+SPECIALIST_SUFFIX = """
+Call your tools, then answer in one or two short factual sentences. State the tool status
+(awaiting_user_approval or blocked and the reason). Never claim anything is saved."""
+
+_loop = asyncio.new_event_loop()
+threading.Thread(target=_loop.run_forever, daemon=True).start()
+
+
+def _run_sync(coro, timeout=90):
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
+
+
+def build_agents(state: dict, model: str):
+    f = T.make_tools(state)
+    nutrition = Agent(
+        name="nutrition_agent", model=model,
+        description="Suggests safe foods and prepares meal log entries.",
+        instruction="You are the nutrition specialist for a synthetic patient." + SPECIALIST_SUFFIX,
+        tools=[f["suggest_foods"], f["propose_log_meal"]],
+    )
+    medication = Agent(
+        name="medication_agent", model=model,
+        description="Prepares medication adherence log entries.",
+        instruction="You are the medication specialist for a synthetic patient." + SPECIALIST_SUFFIX,
+        tools=[f["get_patient_summary"], f["propose_log_medication"]],
+    )
+    wellbeing = Agent(
+        name="wellbeing_agent", model=model,
+        description="Prepares mood and wellbeing log entries.",
+        instruction="You are the wellbeing specialist for a synthetic patient." + SPECIALIST_SUFFIX,
+        tools=[f["propose_log_wellbeing"]],
+    )
+    return Agent(
+        name="coach", model=model,
+        description="Health coach coordinator.",
+        instruction=COACH_INSTRUCTION,
+        tools=[
+            f["get_patient_summary"], f["get_saved_records"],
+            AgentTool(agent=nutrition), AgentTool(agent=medication), AgentTool(agent=wellbeing),
+        ],
+    )
+
+
+class AdkEngine:
+    def __init__(self, state: dict, model: str):
+        self.model = model
+        self.root = build_agents(state, model)
+        self.service = InMemorySessionService()
+        self.runner = Runner(agent=self.root, app_name=APP, session_service=self.service)
+        self.user_id = "demo-user"
+        self.session_id = uuid.uuid4().hex
+        self._ready = False
+
+    async def _run(self, text: str):
+        if not self._ready:
+            res = self.service.create_session(
+                app_name=APP, user_id=self.user_id, session_id=self.session_id
+            )
+            if inspect.isawaitable(res):
+                await res
+            self._ready = True
+        msg = types.Content(role="user", parts=[types.Part(text=text)])
+        steps, final = [], ""
+        async for ev in self.runner.run_async(
+            user_id=self.user_id, session_id=self.session_id, new_message=msg
+        ):
+            for fc in ev.get_function_calls() or []:
+                steps.append({"agent": ev.author, "step": "tool call",
+                              "detail": f"{fc.name}({dict(fc.args or {})})"[:200]})
+            for fr in ev.get_function_responses() or []:
+                steps.append({"agent": ev.author, "step": "tool result",
+                              "detail": f"{fr.name}: {str(fr.response)[:160]}"})
+            if ev.is_final_response() and ev.content and ev.content.parts:
+                t = "".join(p.text or "" for p in ev.content.parts if getattr(p, "text", None))
+                if t.strip():
+                    final = t.strip()
+        if not final:
+            raise ValueError("ADK returned no final text")
+        return final, steps
+
+    def run(self, text: str):
+        return _run_sync(self._run(text))
+
+
+def get_engine(holder, state: dict, model: str, api_key: str) -> AdkEngine:
+    os.environ["GOOGLE_API_KEY"] = api_key
+    os.environ.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
+    eng = holder.get("_adk")
+    if eng is None or eng.model != model:
+        eng = AdkEngine(state, model)
+        holder["_adk"] = eng
+    return eng
